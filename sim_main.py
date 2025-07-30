@@ -26,7 +26,7 @@ from image_server.image_server import ImageServer
 parser = argparse.ArgumentParser(description="Unitree Simulation")
 parser.add_argument("--task", type=str, default="Isaac-PickPlace-G129-Head-Waist-Fix", help="task name")
 parser.add_argument("--action_source", type=str, default="dds", 
-                   choices=["dds", "file", "trajectory", "policy", "replay","dds_wholebody"], 
+                   choices=["dds", "file", "trajectory", "policy", "replay","dds_wholebody", "keyboard"], 
                    help="Action source")
 parser.add_argument("--file_path", type=str, default="./data", help="file path (when action_source=file)")
 
@@ -48,6 +48,10 @@ parser.add_argument("--modify_camera",  action="store_true", default=False,    h
 parser.add_argument("--step_hz", type=int, default=500, help="control frequency")
 parser.add_argument("--enable_profiling", action="store_true", default=True, help="enable performance analysis")
 parser.add_argument("--profile_interval", type=int, default=500, help="performance analysis report interval (steps)")
+
+# GR00T policy parameters
+parser.add_argument("--checkpoint_path", type=str, default=None, help="path to GR00T checkpoint (for policy action source)")
+parser.add_argument("--policy_device", type=str, default="cuda", help="device for GR00T model (cuda/cpu)")
 
 
 # add AppLauncher parameters

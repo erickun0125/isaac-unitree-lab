@@ -29,16 +29,21 @@ def create_action_provider(env,args):
         return TrajectoryActionProvider(trajectory_gen)
     
     elif args.action_source == "policy":
-        # here can load the trained policy model
-        print("policy mode not implemented")
-        return None
+        # Use simplified policy provider to avoid GR00T dependency conflicts
+        from action_provider.action_provider_policy_simple import SimplePolicyActionProvider
+        return SimplePolicyActionProvider(
+            checkpoint_path=getattr(args, 'checkpoint_path', None),
+            device=getattr(args, 'policy_device', 'cuda')
+        )
     elif args.action_source == "replay":
         return FileActionProviderReplay(             
                                         env=env,
                                         robot_type=args.robot_type,
                                         enable_gripper=args.enable_gripper_dds, 
             enable_dex3=args.enable_dex3_dds,generate_data=args.generate_data,generate_data_dir=args.generate_data_dir,rerun_log=args.rerun_log)
-    
+    elif args.action_source == "keyboard":
+        from action_provider.action_provider_keyboard import KeyboardActionProvider
+        return KeyboardActionProvider()
     else:
         print(f"unknown action source: {args.action_source}")
         return None
