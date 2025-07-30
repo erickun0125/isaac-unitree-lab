@@ -29,12 +29,9 @@ def create_action_provider(env,args):
         return TrajectoryActionProvider(trajectory_gen)
     
     elif args.action_source == "policy":
-        # Use simplified policy provider to avoid GR00T dependency conflicts
-        from action_provider.action_provider_policy_simple import SimplePolicyActionProvider
-        return SimplePolicyActionProvider(
-            checkpoint_path=getattr(args, 'checkpoint_path', None),
-            device=getattr(args, 'policy_device', 'cuda')
-        )
+        # here can load the trained policy model
+        print("policy mode not implemented")
+        return None
     elif args.action_source == "replay":
         return FileActionProviderReplay(             
                                         env=env,
