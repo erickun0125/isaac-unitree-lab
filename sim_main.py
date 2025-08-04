@@ -52,6 +52,8 @@ parser.add_argument("--profile_interval", type=int, default=500, help="performan
 # GR00T policy parameters
 parser.add_argument("--checkpoint_path", type=str, default=None, help="path to GR00T checkpoint (for policy action source)")
 parser.add_argument("--policy_device", type=str, default="cuda", help="device for GR00T model (cuda/cpu)")
+parser.add_argument("--task_description", type=str, default="Pick up the cylinder and place it in the target location", 
+                   help="task description for GR00T policy (text instruction)")
 
 
 # add AppLauncher parameters

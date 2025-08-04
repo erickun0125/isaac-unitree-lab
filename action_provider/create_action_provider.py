@@ -34,9 +34,13 @@ def create_action_provider(env,args):
             from action_provider.action_provider_gr00t import GR00TActionProvider
             if args.checkpoint_path and args.checkpoint_path != "dummy_policy":
                 print(f"Using GR00T policy from: {args.checkpoint_path}")
+                # Get task description from args, with fallback
+                task_description = getattr(args, 'task_description', "Pick up the cylinder and place it in the target location")
+                print(f"Task description: {task_description}")
                 return GR00TActionProvider(
                     checkpoint_path=args.checkpoint_path,
-                    device=args.policy_device
+                    device=args.policy_device,
+                    task_description=task_description
                 )
             else:
                 print("No checkpoint path provided, using simple policy instead")
