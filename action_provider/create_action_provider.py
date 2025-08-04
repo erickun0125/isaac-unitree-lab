@@ -29,9 +29,25 @@ def create_action_provider(env,args):
         return TrajectoryActionProvider(trajectory_gen)
     
     elif args.action_source == "policy":
-        # here can load the trained policy model
-        print("policy mode not implemented")
-        return None
+        # Try to use GR00T policy first, fallback to simple policy
+        try:
+            from action_provider.action_provider_gr00t import GR00TActionProvider
+            if args.checkpoint_path and args.checkpoint_path != "dummy_policy":
+                print(f"Using GR00T policy from: {args.checkpoint_path}")
+                return GR00TActionProvider(
+                    checkpoint_path=args.checkpoint_path,
+                    device=args.policy_device
+                )
+            else:
+                print("No checkpoint path provided, using simple policy instead")
+                raise ImportError("No checkpoint provided")
+        except ImportError as e:
+            print(f"GR00T policy not available ({e}), falling back to simple policy")
+            from action_provider.action_provider_policy_simple import SimplePolicyActionProvider
+            return SimplePolicyActionProvider(
+                checkpoint_path=args.checkpoint_path,
+                device=args.policy_device
+            )
     elif args.action_source == "replay":
         return FileActionProviderReplay(             
                                         env=env,
