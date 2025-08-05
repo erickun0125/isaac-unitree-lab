@@ -54,6 +54,11 @@ class GR00TActionProvider(ActionProvider):
         self.state_horizon = 1
         self.action_horizon = 16
         
+        # Action queue for storing multiple actions from policy inference
+        from collections import deque
+        self.action_queue = deque()  # Queue to store actions from policy
+        self.inference_count = 0     # Count of policy inferences
+        
         print(f"[{self.name}] Task description: '{self.task_description}'")
         
         print(f"[{self.name}] Initializing GR00T policy from {self.checkpoint_path}")
@@ -526,11 +531,11 @@ class GR00TActionProvider(ActionProvider):
         """
         Get action from GR00T policy given current environment state.
         
-        This is the main interface method that:
-        1. Collects raw observations from simulation (_get_sim_observations)
-        2. Converts them to GR00T format (_convert_to_gr00t_observation)  
-        3. Runs GR00T policy inference (policy.get_action)
-        4. Maps policy output to simulation actions (_convert_to_sim_action)
+        This method implements action queue mechanism:
+        1. If action queue is empty, run policy inference to generate H actions
+        2. Store H actions in queue and return the first one
+        3. For subsequent calls, return actions from queue until empty
+        4. Only run new inference when queue is depleted
         
         Args:
             env: Simulation environment instance
@@ -539,9 +544,9 @@ class GR00TActionProvider(ActionProvider):
             torch.Tensor: (1, 43) action tensor for simulation, or None if failed
             
         Note:
-            - Initializes joint mapping on first call
-            - Includes NaN/Inf validation of policy outputs
-            - Returns None on any step failure for safety
+            - Reduces policy inference frequency by factor of action_horizon (16x)
+            - Maintains temporal consistency by using sequential actions
+            - Falls back to immediate inference if queue mechanism fails
         """
         try:
             self.step_count += 1
@@ -549,6 +554,17 @@ class GR00TActionProvider(ActionProvider):
             # Initialize joint mapping on first call
             if not hasattr(self, '_joint_name_to_index'):
                 self._initialize_joint_mapping(env)
+            
+            # Check if we have actions in queue
+            if len(self.action_queue) > 0:
+                # Use next action from queue
+                sim_action = self.action_queue.popleft()
+                
+                return sim_action
+            
+            # Queue is empty - need to run policy inference
+            print(f"[{self.name}] Action queue empty, running policy inference #{self.inference_count + 1}...")
+            self.inference_count += 1
             
             # Step 1: Collect raw observations from simulation environment
             sim_observation = self._get_sim_observations(env)
@@ -560,38 +576,83 @@ class GR00TActionProvider(ActionProvider):
             if gr00t_observation is None:
                 return None
             
-            # Step 3: Get action from GR00T policy
-            # The policy's internal transforms will handle normalization correctly
+            # Step 3: Get action sequence from GR00T policy (returns H=16 actions)
             gr00t_action = self.policy.get_action(gr00t_observation)
             
-            # Check GR00T action for NaN/Inf values (only report errors)
+            # Check GR00T action for NaN/Inf values (GR00T returns numpy arrays)
             for key, value in gr00t_action.items():
-                if hasattr(value, 'shape') and isinstance(value, (torch.Tensor, np.ndarray)):
-                    # Convert to numpy if torch tensor
-                    if isinstance(value, torch.Tensor):
-                        value_np = value.detach().cpu().numpy()
-                    else:
-                        value_np = value
-                    
-                    # Check for NaN/Inf
-                    nan_count = np.sum(np.isnan(value_np))
-                    inf_count = np.sum(np.isinf(value_np))
+                if isinstance(value, np.ndarray):
+                    # Check for NaN/Inf in numpy array
+                    nan_count = np.sum(np.isnan(value))
+                    inf_count = np.sum(np.isinf(value))
                     
                     if nan_count > 0:
                         print(f"[{self.name}] ERROR: {nan_count} NaN values in {key}")
                     if inf_count > 0:
                         print(f"[{self.name}] ERROR: {inf_count} Inf values in {key}")
             
-            # Step 4: Map GR00T action to simulation joint space
-            sim_action = self._convert_to_sim_action(gr00t_action, env)
+            # Step 4: Convert all H actions to simulation format and store in queue
+            actions_generated = 0
             
-            # Print status every 100 steps
-            if self.step_count % 100 == 0:
-                print(f"[{self.name}] Step {self.step_count}: Generated action")
-                print(f"[{self.name}] sim_action shape: {sim_action.shape}")
-                print(f"[{self.name}] sim_action: {sim_action.cpu().numpy()}")
+            # First, determine the actual action horizon from the GR00T output (numpy arrays)
+            actual_horizon = 1  # Default to 1 if we can't determine
+            for key, value in gr00t_action.items():
+                if isinstance(value, np.ndarray) and len(value.shape) == 2:
+                    # GR00T returns (horizon, joints) = (16, 7)
+                    if value.shape[0] == self.action_horizon:
+                        actual_horizon = value.shape[0]
+                        break
+                        
+            for step_idx in range(actual_horizon):
+                # Extract action for this timestep from each joint group
+                timestep_action = {}
+                valid_groups = 0
+                
+                for group_name in ["left_arm", "right_arm", "left_hand", "right_hand"]:
+                    action_key = f"action.{group_name}"
+                    if action_key in gr00t_action:
+                        group_action = gr00t_action[action_key]
+                        
+                        # Extract action for this timestep: GR00T returns numpy arrays
+                        # Expected shape: (horizon, joints) = (16, 7)
+                        extracted_action = None
+                        
+                        if isinstance(group_action, np.ndarray):
+                            if len(group_action.shape) == 2:
+                                if group_action.shape[0] == self.action_horizon:  # (horizon, joints)
+                                    extracted_action = group_action[step_idx:step_idx+1, :]
+                                elif step_idx == 0:  # (batch, joints) - only use for first step
+                                    extracted_action = group_action
+                            elif len(group_action.shape) == 1 and step_idx == 0:  # (joints,) - only for first step
+                                extracted_action = group_action[np.newaxis, :]
+                        else:
+                            print(f"[{self.name}] WARNING: Unexpected action type {type(group_action)} for {action_key}")
+                        
+                        if extracted_action is not None:
+                            timestep_action[action_key] = extracted_action
+                            valid_groups += 1
+                        else:
+                            print(f"[{self.name}] WARNING: Could not extract action for {action_key} at step {step_idx}")
+                
+                # Convert this timestep's action to simulation format
+                if valid_groups > 0:
+                    sim_action = self._convert_to_sim_action(timestep_action, env)
+                    if sim_action is not None:
+                        self.action_queue.append(sim_action)
+                        actions_generated += 1
+                else:
+                    print(f"[{self.name}] WARNING: No valid actions for timestep {step_idx}")
+                    break  # Stop if we can't extract valid actions
             
-            return sim_action
+            print(f"[{self.name}] Generated {actions_generated}/{actual_horizon} actions from policy inference #{self.inference_count}")
+            
+            # Return the first action from the newly populated queue
+            if len(self.action_queue) > 0:
+                sim_action = self.action_queue.popleft()
+                return sim_action
+            else:
+                print(f"[{self.name}] WARNING: Failed to generate any valid actions!")
+                return None
             
         except Exception as e:
             print(f"[{self.name}] Failed to get action: {e}")
@@ -599,8 +660,35 @@ class GR00TActionProvider(ActionProvider):
             traceback.print_exc()
             return None
     
+    def get_queue_status(self) -> Dict[str, Any]:
+        """Get current action queue status"""
+        return {
+            "queue_length": len(self.action_queue) if hasattr(self, 'action_queue') else 0,
+            "inference_count": getattr(self, 'inference_count', 0),
+            "step_count": getattr(self, 'step_count', 0),
+            "efficiency": (self.step_count / self.inference_count) if hasattr(self, 'inference_count') and self.inference_count > 0 else 0
+        }
+    
+    def clear_action_queue(self):
+        """Clear the action queue (useful for reset/debugging)"""
+        if hasattr(self, 'action_queue'):
+            queue_size = len(self.action_queue)
+            self.action_queue.clear()
+            print(f"[{self.name}] Manually cleared action queue (had {queue_size} actions)")
+    
     def cleanup(self):
         """Clean up resources"""
+        # Clear action queue
+        if hasattr(self, 'action_queue'):
+            self.action_queue.clear()
+            print(f"[{self.name}] Cleared action queue")
+        
+        print(f"[{self.name}] Total policy inferences: {getattr(self, 'inference_count', 0)}")
+        print(f"[{self.name}] Total steps: {getattr(self, 'step_count', 0)}")
+        if hasattr(self, 'inference_count') and self.inference_count > 0:
+            inference_efficiency = self.step_count / self.inference_count
+            print(f"[{self.name}] Inference efficiency: {inference_efficiency:.1f} steps/inference")
+        
         print(f"[{self.name}] GR00T policy cleanup completed")
 
     def debug_joint_order(self, env):
