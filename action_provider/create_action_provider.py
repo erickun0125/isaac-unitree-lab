@@ -1,5 +1,6 @@
 from action_provider.action_provider_dds import DDSActionProvider
-from action_provider.action_provider_trajectory import TrajectoryActionProvider,create_trajectory_generator
+from action_provider.action_provider_trajectory import TrajectoryActionProvider, create_trajectory_generator, create_trajectory_generator2
+from action_provider.action_provider_IK_controller import IKControllerActionProvider
 from action_provider.action_provider_policy import PolicyActionProvider
 from action_provider.action_provider_replay import FileActionProviderReplay
 from action_provider.action_provider_wholebody_dds import DDSWholebodyActionProvider
@@ -27,6 +28,12 @@ def create_action_provider(env,args):
     elif args.action_source == "trajectory":
         trajectory_gen = create_trajectory_generator()
         return TrajectoryActionProvider(trajectory_gen)
+    elif args.action_source == "trajectory_2":
+        trajectory_gen = create_trajectory_generator2()
+        return TrajectoryActionProvider(trajectory_gen)
+
+    elif args.action_source == "ik_controller":
+        return IKControllerActionProvider()
     
     elif args.action_source == "policy":
         # Try to use GR00T policy first, fallback to simple policy
