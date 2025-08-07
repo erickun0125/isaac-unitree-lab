@@ -55,6 +55,12 @@ parser.add_argument("--policy_device", type=str, default="cuda", help="device fo
 parser.add_argument("--task_description", type=str, default="Pick up the cylinder and place it in the target location", 
                    help="task description for GR00T policy (text instruction)")
 
+# EpisodeWriter parameters
+parser.add_argument("--enable_episode_writer", action="store_true", default=False, help="enable episode writer for data collection")
+parser.add_argument("--episode_frequency", type=int, default=20, help="episode writer frequency (Hz)")
+parser.add_argument("--episode_image_size", type=str, default="640,480", help="episode writer image size (width,height)")
+parser.add_argument("--episode_save_steps", type=int, default=1000, help="save episode every N steps")
+parser.add_argument("--episode_max_length", type=int, default=1000, help="maximum episode length in steps")
 
 # add AppLauncher parameters
 AppLauncher.add_app_launcher_args(parser)
@@ -89,6 +95,10 @@ from tools.data_json_load import sim_state_to_json
 from dds.sim_state_dds import get_sim_state_dds
 from action_provider.create_action_provider import create_action_provider
 
+# Import EpisodeWriter for data collection
+if args_cli.enable_episode_writer:
+    from tools.episode_writer import EpisodeWriter
+    from image_server.shared_memory_utils import MultiImageReader
 
 
 def setup_signal_handlers(controller):
@@ -187,6 +197,39 @@ def main():
         print(f"Failed to create control configuration: {e}")
         return
     
+    # Initialize EpisodeWriter for data collection if enabled
+    episode_writer = None
+    multi_image_reader = None
+    if args_cli.enable_episode_writer:
+        print("========= Initializing EpisodeWriter for data collection =========")
+        try:
+            # Parse image size
+            image_size = [int(x) for x in args_cli.episode_image_size.split(',')]
+            
+            # Create MultiImageReader for image data
+            multi_image_reader = MultiImageReader()
+            print(f"[INFO] MultiImageReader created successfully")
+            
+            # Create EpisodeWriter
+            episode_writer = EpisodeWriter(
+                task_dir=args_cli.generate_data_dir,
+                frequency=args_cli.episode_frequency,
+                image_size=image_size,
+                rerun_log=args_cli.rerun_log
+            )
+            print(f"[INFO] EpisodeWriter created successfully")
+            print(f"[INFO] Data will be saved to: {args_cli.generate_data_dir}")
+            print(f"[INFO] Episode frequency: {args_cli.episode_frequency} Hz")
+            print(f"[INFO] Image size: {image_size}")
+            print(f"[INFO] Episode save frequency: every {args_cli.episode_save_steps} steps")
+            print(f"[INFO] Episode max length: {args_cli.episode_max_length} steps")
+            
+        except Exception as e:
+            print(f"[WARNING] Failed to initialize EpisodeWriter: {e}")
+            print(f"[WARNING] Data collection will be disabled")
+            episode_writer = None
+            multi_image_reader = None
+    
     # create controller
 
     if not args_cli.replay_data:
@@ -223,6 +266,7 @@ def main():
         if action_provider is None:
             print("action provider creation failed, exiting")
             return
+                
     except Exception as e:
         print(f"Failed to create action provider: {e}")
         return
@@ -257,6 +301,10 @@ def main():
         loop_count = 0
         last_loop_time = time.time()
         recent_loop_times = []  # for calculating moving average frequency
+        
+        # Episode data collection variables
+        episode_step_count = 0
+        episode_created = False
 
         # use torch.inference_mode() and exception suppression
         with contextlib.suppress(KeyboardInterrupt), torch.inference_mode():
@@ -306,7 +354,117 @@ def main():
                 
                 # execute control step (in main thread, support rendering)
                 controller.step()
-
+                
+                # Episode data collection
+                if episode_writer is not None:
+                    episode_step_count += 1
+                    
+                    # Create new episode if not created yet
+                    if not episode_created:
+                        try:
+                            # Wait for previous episode to be fully saved before creating new one
+                            if not episode_writer.is_available:
+                                print(f"[INFO] Waiting for previous episode to be saved...")
+                                continue
+                            
+                            # Get initial simulation state
+                            initial_sim_state = sim_state_to_json(env.scene.get_state()) if not args_cli.replay_data else None
+                            if episode_writer.create_episode(sim_state=initial_sim_state):
+                                episode_created = True
+                                print(f"[INFO] Episode {episode_writer.episode_id} created successfully")
+                            else:
+                                print(f"[WARNING] Failed to create episode - EpisodeWriter is busy")
+                        except Exception as e:
+                            print(f"[WARNING] Failed to create episode: {e}")
+                    
+                    # Collect data for current step (every timestep)
+                    if episode_created:
+                        try:
+                            # Collect image data
+                            colors = {}
+                            depths = {}
+                            if multi_image_reader is not None:
+                                try:
+                                    # Get camera images
+                                    camera_data = multi_image_reader.read_images()
+                                    if camera_data:
+                                        for camera_name, image_data in camera_data.items():
+                                            if 'color' in image_data:
+                                                colors[camera_name] = image_data['color']
+                                            if 'depth' in image_data:
+                                                depths[camera_name] = image_data['depth']
+                                except Exception as e:
+                                    print(f"[WARNING] Failed to read camera images: {e}")
+                            
+                            # Collect robot state data
+                            robot_state = {}
+                            try:
+                                # Get joint positions
+                                joint_pos = env.scene["robot"].data.joint_pos[0].cpu().numpy()
+                                robot_state['joint_positions'] = joint_pos.tolist()
+                                
+                                # Get joint velocities
+                                joint_vel = env.scene["robot"].data.joint_vel[0].cpu().numpy()
+                                robot_state['joint_velocities'] = joint_vel.tolist()
+                                
+                                # Get root pose
+                                root_pose = env.scene["robot"].data.root_pose_w[0].cpu().numpy()
+                                robot_state['root_pose'] = root_pose.tolist()
+                                
+                            except Exception as e:
+                                print(f"[WARNING] Failed to collect robot state: {e}")
+                            
+                            # Collect action data - use the action that was already computed in controller.step()
+                            action_data = {}
+                            try:
+                                # Get the current action from the controller's last action
+                                if hasattr(controller, '_last_action') and controller._last_action is not None:
+                                    # _last_action is already a tensor, just convert to list
+                                    if isinstance(controller._last_action, torch.Tensor):
+                                        action_data['joint_actions'] = controller._last_action.cpu().numpy().tolist()
+                                    else:
+                                        action_data['joint_actions'] = controller._last_action
+                                else:
+                                    # Fallback: get action from action provider
+                                    action = action_provider.get_action(env)
+                                    if action is not None:
+                                        action_data['joint_actions'] = action[0].cpu().numpy().tolist()
+                            except Exception as e:
+                                print(f"[WARNING] Failed to collect action data: {e}")
+                            
+                            # Add data to episode
+                            episode_writer.add_item(
+                                colors=colors,
+                                depths=depths,
+                                states=robot_state,
+                                actions=action_data,
+                                sim_state=sim_state_to_json(env.scene.get_state()) if not args_cli.replay_data else None
+                            )
+                            
+                            # Check if episode should be saved or terminated
+                            should_save = (episode_step_count % args_cli.episode_save_steps == 0)
+                            should_terminate = (episode_step_count >= args_cli.episode_max_length)
+                            
+                            if should_save or should_terminate:
+                                print(f"[INFO] Saving episode {episode_writer.episode_id} after {episode_step_count} steps")
+                                episode_writer.save_episode()
+                                episode_created = False
+                                
+                                # If episode was terminated due to max length, stop data collection and exit
+                                if should_terminate:
+                                    print(f"[INFO] Episode {episode_writer.episode_id} reached maximum length. Stopping data collection and exiting.")
+                                    episode_writer = None
+                                    multi_image_reader = None
+                                    break
+                                
+                        except Exception as e:
+                            print(f"[WARNING] Failed to collect episode data: {e}")
+                
+                # Exit the main loop if episode_writer is None (terminated due to max length)
+                if episode_writer is None:
+                    print("[INFO] Data collection completed. Exiting simulation.")
+                    break
+                
                 # print statistics and loop frequency periodically
                 if current_time - last_stats_time >= args_cli.stats_interval:
                     # calculate while loop execution frequency
@@ -336,6 +494,14 @@ def main():
                         print(f"recent loop time: {(avg_loop_time*1000):.2f} ms")
                     print(f"=============================")
                     
+                    # Print episode collection statistics
+                    if episode_writer is not None:
+                        print(f"=== Episode Collection Statistics ===")
+                        print(f"Current episode: {episode_writer.episode_id}")
+                        print(f"Episode step count: {episode_step_count}")
+                        print(f"Max episode length: {args_cli.episode_max_length} steps")
+                        print(f"=============================")
+                    
                     # print_stats(controller)
                     last_stats_time = current_time
        
@@ -353,6 +519,16 @@ def main():
     finally:
         # clean up resources
         print("\nclean up resources...")
+        
+        # Save final episode if data collection was enabled
+        if episode_writer is not None and episode_created:
+            print(f"[INFO] Saving final episode {episode_writer.episode_id}")
+            try:
+                episode_writer.save_episode()
+                episode_writer.close()
+            except Exception as e:
+                print(f"[WARNING] Failed to save final episode: {e}")
+        
         controller.cleanup()
         
         env.close()
@@ -420,16 +596,3 @@ if __name__ == "__main__":
         
         # Force exit
         os._exit(0)
-
-# python sim_main.py --device cpu  --enable_cameras  --task  Isaac-PickPlace-Cylinder-G129-Dex1-Joint    --enable_gripper_dds --robot_type g129
-# python sim_main.py --device cpu  --enable_cameras  --task Isaac-PickPlace-Cylinder-G129-Dex3-Joint    --enable_dex3_dds --robot_type g129
-# python sim_main.py --device cpu  --enable_cameras  --task Isaac-PickPlace-Cylinder-G129-Inspire-Joint    --enable_inspire_dds --robot_type g129
-
-# python sim_main.py --device cpu  --enable_cameras  --task Isaac-PickPlace-RedBlock-G129-Dex1-Joint     --enable_gripper_dds --robot_type g129
-# python sim_main.py --device cpu  --enable_cameras  --task Isaac-PickPlace-RedBlock-G129-Dex3-Joint    --enable_dex3_dds --robot_type g129
-# python sim_main.py --device cpu  --enable_cameras  --task  Isaac-PickPlace-RedBlock-G129-Inspire-Joint    --enable_inspire_dds --robot_type g129
-
-
-# python sim_main.py --device cpu  --enable_cameras  --task Isaac-Stack-RgyBlock-G129-Dex1-Joint     --enable_gripper_dds --robot_type g129
-# python sim_main.py --device cpu  --enable_cameras  --task Isaac-Stack-RgyBlock-G129-Dex3-Joint     --enable_dex3_dds --robot_type g129
-# python sim_main.py --device cpu  --enable_cameras  --task Isaac-Stack-RgyBlock-G129-Inspire-Joint     --enable_inspire_dds --robot_type g129
