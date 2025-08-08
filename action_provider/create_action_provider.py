@@ -2,7 +2,7 @@ from action_provider.action_provider_dds import DDSActionProvider
 from action_provider.action_provider_trajectory import TrajectoryActionProvider, create_trajectory_generator, create_trajectory_generator2
 from action_provider.action_provider_IK_controller import IKControllerActionProvider
 from action_provider.action_provider_policy import PolicyActionProvider
-from action_provider.action_provider_replay import FileActionProviderReplay
+# from action_provider.action_provider_replay import FileActionProviderReplay  # lazy-imported inside branch
 from action_provider.action_provider_wholebody_dds import DDSWholebodyActionProvider
 from pathlib import Path
 
@@ -60,6 +60,8 @@ def create_action_provider(env,args):
                 device=args.policy_device
             )
     elif args.action_source == "replay":
+        # Lazy import to avoid EpisodeWriter/rich dependency unless needed
+        from action_provider.action_provider_replay import FileActionProviderReplay
         return FileActionProviderReplay(             
                                         env=env,
                                         robot_type=args.robot_type,
