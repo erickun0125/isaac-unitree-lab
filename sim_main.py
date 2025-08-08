@@ -378,6 +378,13 @@ def main():
                             # Get initial simulation state
                             initial_sim_state = sim_state_to_json(env.scene.get_state()) if not args_cli.replay_data else None
                             if episode_writer.create_episode(sim_state=initial_sim_state):
+                                # record engine joint order for correct downstream reordering
+                                try:
+                                    names = env.scene["robot"].data.joint_names
+                                    names_list = [str(n) for n in names]
+                                    episode_writer.info["joint_names_order"] = names_list
+                                except Exception as _e:
+                                    pass
                                 episode_created = True
                                 print(f"[INFO] Episode {episode_writer.episode_id} created successfully")
                             else:

@@ -29,6 +29,7 @@ def discover_episodes(source_dir: Path) -> List[Path]:
     return eps
 
 
+# Target 43-joint naming and order expected by GR00T example dataset
 DEFAULT_STATE_NAMES = [
     # legs (12)
     "left_hip_pitch_joint", "left_hip_roll_joint", "left_hip_yaw_joint", "left_knee_joint",
@@ -306,6 +307,10 @@ def convert(source_dir: Path, target_dir: Path, chunk_size: int = 1000, overwrit
 
             fps = int(info.get("image", {}).get("fps", fps))
 
+            # engine joint ordering (if recorded by sim_main)
+            engine_order = info.get("joint_names_order") if isinstance(info, dict) else None
+            engine_index = {name: i for i, name in enumerate(engine_order)} if engine_order else None
+
             # Prepare per-frame arrays
             states: List[List[float]] = []
             actions: List[List[float]] = []
@@ -323,7 +328,20 @@ def convert(source_dir: Path, target_dir: Path, chunk_size: int = 1000, overwrit
                 # joint positions
                 jp = st.get("joint_positions", [])
                 if isinstance(jp, list):
-                    svec = to_fixed_length([float(x) for x in jp], 43)
+                    if engine_index and len(jp) >= max(engine_index.values())+1:
+                        # map engine order -> target order
+                        try:
+                            svec_map = {i: float(v) for i, v in enumerate(jp)}
+                            svec = []
+                            for name in DEFAULT_STATE_NAMES:
+                                if name in engine_index:
+                                    svec.append(svec_map.get(engine_index[name], 0.0))
+                                else:
+                                    svec.append(0.0)
+                        except Exception:
+                            svec = to_fixed_length([float(x) for x in jp], 43)
+                    else:
+                        svec = to_fixed_length([float(x) for x in jp], 43)
                 else:
                     svec = [0.0] * 43
 
@@ -334,17 +352,30 @@ def convert(source_dir: Path, target_dir: Path, chunk_size: int = 1000, overwrit
                     vec = ja
                     while isinstance(vec, list) and len(vec) > 0 and isinstance(vec[0], list):
                         vec = vec[0]
-                    try:
-                        avec = to_fixed_length([float(x) for x in vec], 43)
-                    except Exception:
-                        # fallback: flatten once
-                        flat = []
-                        for x in ja:
-                            if isinstance(x, list):
-                                flat.extend(x)
-                            else:
-                                flat.append(x)
-                        avec = to_fixed_length([float(x) for x in flat], 43)
+                    # map if possible
+                    if engine_index and isinstance(vec, list) and len(vec) >= max(engine_index.values())+1:
+                        try:
+                            amap = {i: float(v) for i, v in enumerate(vec)}
+                            avec = []
+                            for name in DEFAULT_STATE_NAMES:
+                                if name in engine_index:
+                                    avec.append(amap.get(engine_index[name], 0.0))
+                                else:
+                                    avec.append(0.0)
+                        except Exception:
+                            avec = to_fixed_length([float(x) for x in vec], 43)
+                    else:
+                        try:
+                            avec = to_fixed_length([float(x) for x in vec], 43)
+                        except Exception:
+                            # fallback: flatten once
+                            flat = []
+                            for x in ja:
+                                if isinstance(x, list):
+                                    flat.extend(x)
+                                else:
+                                    flat.append(x)
+                            avec = to_fixed_length([float(x) for x in flat], 43)
                 else:
                     avec = [0.0] * 43
 
