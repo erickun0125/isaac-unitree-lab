@@ -119,3 +119,8 @@ temp/
 
 data.*
 data/
+
+# add
+*.jpg
+*.mp4
+g1_sim_data/
