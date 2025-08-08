@@ -118,7 +118,7 @@ class GR00TActionProvider(ActionProvider):
         """Load GR00T policy model"""
         try:
             # Check checkpoint for future_tokens.weight first
-            self._check_checkpoint_future_tokens(self.checkpoint_path)
+            #self._check_checkpoint_future_tokens(self.checkpoint_path)
             
             # Use unitree_g1 config for Unitree G1
             data_config = DATA_CONFIG_MAP["unitree_g1"]
@@ -136,7 +136,7 @@ class GR00TActionProvider(ActionProvider):
             )
             
             # Check for uninitialized weights and try to fix
-            self._check_and_fix_model_weights()
+            #self._check_and_fix_model_weights()
             
             print(f"[{self.name}] GR00T policy loaded successfully")
             
