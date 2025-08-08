@@ -193,7 +193,7 @@ def main():
     try:    
         control_config = ControlConfig(
             step_hz=args_cli.step_hz,
-            replay_mode=args_cli.replay_data
+            replay_mode=args_cli.replay_data,
         )
     except Exception as e:
         print(f"Failed to create control configuration: {e}")
@@ -311,6 +311,9 @@ def main():
         episode_step_count = 0
         episode_created = False
 
+        #anti aliasing setting
+        import omni.replicator.core.scripts.settings as ReplicatorSettingsUtils
+        ReplicatorSettingsUtils.set_render_rtx_realtime("FXAA")
         # use torch.inference_mode() and exception suppression
         with contextlib.suppress(KeyboardInterrupt), torch.inference_mode():
             while simulation_app.is_running() and controller.is_running:
@@ -474,8 +477,9 @@ def main():
                             )
                             
                             # Check if episode should be saved or terminated
-                            should_save = (episode_step_count % args_cli.episode_save_steps == 0)
-                            should_terminate = (episode_step_count >= args_cli.episode_max_length)
+                            # Save on interval or on env termination/truncation
+                            should_save = (episode_step_count % args_cli.episode_save_steps == 0) or controller.last_terminated or controller.last_truncated
+                            should_terminate = (episode_step_count >= args_cli.episode_max_length) or controller.last_terminated or controller.last_truncated
                             
                             if should_save or should_terminate:
                                 print(f"[INFO] Saving episode {episode_writer.episode_id} after {episode_step_count} steps")
@@ -484,10 +488,27 @@ def main():
                                 
                                 # If episode was terminated due to max length, stop data collection and exit
                                 if should_terminate:
-                                    print(f"[INFO] Episode {episode_writer.episode_id} reached maximum length. Stopping data collection and exiting.")
-                                    episode_writer = None
-                                    multi_image_reader = None
-                                    break
+                                    if controller.last_terminated or controller.last_truncated:
+                                        # Start a new episode immediately for continuous collection
+                                        print(f"[INFO] Episode ended by environment. Starting a new episode.")
+                                        episode_step_count = 0
+                                        # Recreate IK action provider to reset internal state per episode
+                                        if args_cli.action_source == "ik_controller":
+                                            new_provider = create_action_provider(env, args_cli)
+                                            if new_provider is not None:
+                                                controller.set_action_provider(new_provider)
+                                        # Create a fresh episode (with new initial sim state)
+                                        initial_sim_state = sim_state_to_json(env.scene.get_state()) if not args_cli.replay_data else None
+                                        if episode_writer.create_episode(sim_state=initial_sim_state):
+                                            episode_created = True
+                                            print(f"[INFO] New Episode {episode_writer.episode_id} created after termination")
+                                        else:
+                                            print(f"[WARNING] Failed to create new episode after termination")
+                                    else:
+                                        print(f"[INFO] Episode {episode_writer.episode_id} reached maximum length. Stopping data collection and exiting.")
+                                        episode_writer = None
+                                        multi_image_reader = None
+                                        break
                                 
                         except Exception as e:
                             print(f"[WARNING] Failed to collect episode data: {e}")

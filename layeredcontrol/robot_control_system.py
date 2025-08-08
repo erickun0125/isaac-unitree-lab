@@ -36,6 +36,11 @@ class RobotController:
         all_joint_names = env.scene["robot"].data.joint_names
         self._last_action = torch.zeros(len(all_joint_names), device=env.device)
         
+        # last step episode status
+        self.last_terminated = False
+        self.last_truncated = False
+        self.last_info: Dict[str, Any] | None = None
+        
         
         # pre-calculate the sleep threshold (avoid calculating every time)
         self._sleep_threshold = 0.0002
@@ -113,16 +118,39 @@ class RobotController:
         # if no action is obtained, use the pre-calculated fallback strategy
         if action is None:
             action = self._last_action
-
+        
         action_time = perf_counter() - action_start
         
         # 2. direct environment step
         env_start = perf_counter()
+        # reset last episode flags
+        self.last_terminated = False
+        self.last_truncated = False
+        self.last_info = None
         if self.config.replay_mode:
             pass
             # self.env.sim.render()
         else:
-            self.env.step(action)
+            result = self.env.step(action)
+            if isinstance(result, tuple) and len(result) == 5:
+                _, _, terminated, truncated, info = result
+                try:
+                    # gymnasium bool or array
+                    if hasattr(terminated, "any"):
+                        self.last_terminated = bool(terminated.any().item())
+                    else:
+                        self.last_terminated = bool(terminated)
+                except Exception:
+                    self.last_terminated = bool(terminated)
+                try:
+                    if hasattr(truncated, "any"):
+                        self.last_truncated = bool(truncated.any().item())
+                    else:
+                        self.last_truncated = bool(truncated)
+                except Exception:
+                    self.last_truncated = bool(truncated)
+                self.last_info = info
+            # else: older API, ignore
         env_time = perf_counter() - env_start
         
         self.step_count += 1
