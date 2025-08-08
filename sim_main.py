@@ -14,6 +14,7 @@ import time
 import sys
 import signal
 import torch
+import numpy as np
 import gymnasium as gym
 from pathlib import Path
 
@@ -61,6 +62,7 @@ parser.add_argument("--episode_frequency", type=int, default=20, help="episode w
 parser.add_argument("--episode_image_size", type=str, default="640,480", help="episode writer image size (width,height)")
 parser.add_argument("--episode_save_steps", type=int, default=1000, help="save episode every N steps")
 parser.add_argument("--episode_max_length", type=int, default=1000, help="maximum episode length in steps")
+parser.add_argument("--enable_video", action="store_true", default=False, help="enable MP4 video recording")
 
 # add AppLauncher parameters
 AppLauncher.add_app_launcher_args(parser)
@@ -215,7 +217,8 @@ def main():
                 task_dir=args_cli.generate_data_dir,
                 frequency=args_cli.episode_frequency,
                 image_size=image_size,
-                rerun_log=args_cli.rerun_log
+                rerun_log=args_cli.rerun_log,
+                enable_video=args_cli.enable_video
             )
             print(f"[INFO] EpisodeWriter created successfully")
             print(f"[INFO] Data will be saved to: {args_cli.generate_data_dir}")
@@ -223,6 +226,8 @@ def main():
             print(f"[INFO] Image size: {image_size}")
             print(f"[INFO] Episode save frequency: every {args_cli.episode_save_steps} steps")
             print(f"[INFO] Episode max length: {args_cli.episode_max_length} steps")
+            if args_cli.enable_video:
+                print(f"[INFO] MP4 video recording enabled")
             
         except Exception as e:
             print(f"[WARNING] Failed to initialize EpisodeWriter: {e}")
@@ -380,21 +385,48 @@ def main():
                     # Collect data for current step (every timestep)
                     if episode_created:
                         try:
-                            # Collect image data
+                            # Collect image data - only head camera (front_camera)
                             colors = {}
                             depths = {}
-                            if multi_image_reader is not None:
-                                try:
-                                    # Get camera images
-                                    camera_data = multi_image_reader.read_images()
-                                    if camera_data:
-                                        for camera_name, image_data in camera_data.items():
-                                            if 'color' in image_data:
-                                                colors[camera_name] = image_data['color']
-                                            if 'depth' in image_data:
-                                                depths[camera_name] = image_data['depth']
-                                except Exception as e:
-                                    print(f"[WARNING] Failed to read camera images: {e}")
+                            
+                            # Get camera image directly from environment (same as GR00T)
+                            try:
+                                if "front_camera" in env.scene.keys():
+                                    camera_data = env.scene["front_camera"].data.output["rgb"]
+                                    
+                                    if camera_data is not None and len(camera_data.shape) >= 3:
+                                        # Take the first batch if batched: [batch, height, width, channels]
+                                        if len(camera_data.shape) == 4:
+                                            rgb_image = camera_data[0]
+                                        else:
+                                            rgb_image = camera_data
+                                        
+                                        # Ensure correct shape (H, W, C) and convert to numpy
+                                        if len(rgb_image.shape) == 3 and rgb_image.shape[2] in [3, 4]:
+                                            # If RGBA, convert to RGB
+                                            if rgb_image.shape[2] == 4:
+                                                rgb_image = rgb_image[:, :, :3]
+                                            
+                                            # Convert to numpy array for storage
+                                            if isinstance(rgb_image, torch.Tensor):
+                                                rgb_image_np = rgb_image.detach().cpu().numpy()
+                                            else:
+                                                rgb_image_np = rgb_image
+                                            
+                                            # Ensure uint8 format
+                                            if rgb_image_np.dtype != np.uint8:
+                                                if rgb_image_np.max() <= 1.0:
+                                                    rgb_image_np = (rgb_image_np * 255).astype(np.uint8)
+                                                else:
+                                                    rgb_image_np = rgb_image_np.astype(np.uint8)
+                                            
+                                            # Convert RGB to BGR to match shared memory format
+                                            # IsaacLab uses RGB, but OpenCV uses BGR
+                                            rgb_image_np = rgb_image_np[:, :, [2, 1, 0]]  # RGB -> BGR
+                                            
+                                            colors['head'] = rgb_image_np
+                            except Exception as e:
+                                print(f"[WARNING] Failed to read camera images: {e}")
                             
                             # Collect robot state data
                             robot_state = {}
@@ -461,7 +493,7 @@ def main():
                             print(f"[WARNING] Failed to collect episode data: {e}")
                 
                 # Exit the main loop if episode_writer is None (terminated due to max length)
-                if episode_writer is None:
+                if episode_writer is None and args_cli.enable_episode_writer:
                     print("[INFO] Data collection completed. Exiting simulation.")
                     break
                 
