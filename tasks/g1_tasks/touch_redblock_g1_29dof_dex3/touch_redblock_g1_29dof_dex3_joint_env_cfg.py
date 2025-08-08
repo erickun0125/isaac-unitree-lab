@@ -3,6 +3,7 @@
 
 import tempfile
 import torch
+import numpy as np
 from dataclasses import MISSING
 
 from pink.tasks import FrameTask
@@ -19,7 +20,8 @@ from isaaclab.assets import ArticulationCfg
 from . import mdp
 # use Isaac Lab native event system
 
-from tasks.common_config import  G1RobotPresets, CameraPresets  # isort: skip
+from tasks.common_config import  G1RobotPresets, CameraPresets, G129dofRobotBaseCfg
+from robots.unitree import G129_CFG_WITH_DEX3_BASE_FIX
 from tasks.common_event.event_manager import SimpleEvent, SimpleEventManager
 
 # import public scene configuration
@@ -39,8 +41,32 @@ class ObjectTableSceneCfg(TableRedBlockSceneCfg):
     
     # Humanoid robot w/ arms higher
     # 5. humanoid robot configuration 
-    robot: ArticulationCfg = G1RobotPresets.g1_29dof_dex3_base_fix(init_pos=(-4.2, -3.7, 0.76),
-        init_rot=(0.7071, 0, 0, -0.7071))
+    robot: ArticulationCfg = G129dofRobotBaseCfg.get_base_config(
+        init_pos=(-4.2, -3.7, 0.76),
+        init_rot=(0.7071, 0, 0, -0.7071),
+        include_waist=False,
+        hand_type="dex3",
+        base_config=G129_CFG_WITH_DEX3_BASE_FIX,
+        custom_joint_pos={
+            # Custom right arm configuration
+            "right_shoulder_pitch_joint": 0.0,
+            "right_shoulder_roll_joint": 0.0,
+            "right_shoulder_yaw_joint": 0.0,
+            "right_elbow_joint": 0.0,  # Modified elbow joint
+            "right_wrist_roll_joint": 0.0,
+            "right_wrist_pitch_joint": 0.0,
+            "right_wrist_yaw_joint": 0.0,
+            
+            # Keep left arm in neutral position
+            "left_shoulder_pitch_joint": 0.0,
+            "left_shoulder_roll_joint": 0.0,
+            "left_shoulder_yaw_joint": 0.0,
+            "left_elbow_joint": 0.0,
+            "left_wrist_roll_joint": 0.0,
+            "left_wrist_pitch_joint": 0.0,
+            "left_wrist_yaw_joint": 0.0,
+        }
+    )
 
 
     # 6. add camera configuration 
@@ -98,12 +124,22 @@ class TerminationsCfg:
     success = DoneTerm(func=mdp.check_touch_success)  # use touch success check function
     # check if the red block has fallen too low
     fallen = DoneTerm(func=mdp.check_object_fallen)  # use object fallen check function
+    # terminate episode if it runs longer than max steps (managed by mdp.terminations)
+    time_limit = DoneTerm(func=mdp.time_limit, params={"max_steps": 400})
 
 @configclass
 class EventCfg:
     """Event specifications for the MDP."""
     """defines all event configurations for the environment
     """
+    # reset robot and scene (articulations and rigid objects) to default first
+    reset_scene = EventTermCfg(
+        func=base_mdp.reset_scene_to_default,
+        mode="reset",
+        params={
+            "reset_joint_targets": True,
+        },
+    )
     # reset object position randomly
     reset_object = EventTermCfg(
         func=mdp.reset_root_state_uniform,  # use uniform distribution reset function
@@ -111,8 +147,8 @@ class EventCfg:
         params={
             # position range parameter
             "pose_range": {
-                "x": [-0.3, -0.1],  # x axis position range: -0.05 to 0.0 meter
-                "y": [-0.3, -0.1],   # y axis position range: 0.0 to 0.05 meter
+                "x": [0.15, 0.15],  # x axis position range: -0.05 to 0.0 meter
+                "y": [-0.15, -0.05],   # y axis position range: 0.0 to 0.05 meter
             },
             # speed range parameter (empty dictionary means using default value)
             "velocity_range": {},
@@ -146,10 +182,10 @@ class TouchRedBlockG129DEX3BaseFixEnvCfg(ManagerBasedRLEnvCfg):
         """Post initialization."""
         # general settings
         self.decimation = 4
-        self.episode_length_s = 20.0
+        self.episode_length_s = 4.0
         # simulation settings
         self.sim.dt = 0.002
-        self.sim.render_interval = self.decimation
+        self.sim.render_interval = 1
         self.sim.physx.bounce_threshold_velocity = 0.01
         self.sim.physx.gpu_found_lost_aggregate_pairs_capacity = 1024 * 1024 * 4
         self.sim.physx.gpu_total_aggregate_pairs_capacity = 32 * 1024
