@@ -148,7 +148,7 @@ class EventCfg:
             # position range parameter
             "pose_range": {
                 "x": [0.15, 0.15],  # x axis position range: -0.05 to 0.0 meter
-                "y": [-0.15, -0.05],   # y axis position range: 0.0 to 0.05 meter
+                "y": [-0.13, -0.05],   # y axis position range: 0.0 to 0.05 meter
             },
             # speed range parameter (empty dictionary means using default value)
             "velocity_range": {},
