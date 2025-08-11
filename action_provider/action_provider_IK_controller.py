@@ -3,289 +3,215 @@ import numpy as np
 from action_provider.action_base import ActionProvider
 
 
+class SimpleTrajectoryGenerator:
+    """Generates a clipped absolute EE position target in robot root frame.
+    Command = current_ee_pos + clip(object_pos - current_ee_pos, max_step_m).
+    """
+    def __init__(self, max_step_m: float = 0.03):
+        self.max_step_m = max_step_m
+
+    def compute_target(self, ee_pos_b: torch.Tensor, object_pos_b: torch.Tensor) -> torch.Tensor:
+        # ee_pos_b, object_pos_b: (1, 3)
+        delta = object_pos_b - ee_pos_b
+        dist = torch.norm(delta, dim=1, keepdim=True) + 1e-8
+        step = torch.clamp(dist, max=self.max_step_m)
+        direction = delta / dist
+        return ee_pos_b + direction * step  # (1, 3)
+
+
+class LeftArmTrajectoryController:
+    """Interpolates the left arm joints from current toward a fixed target configuration over a duration.
+    Uses smooth ease-in-out interpolation by default.
+    """
+    LEFT_ARM_JOINTS_ORDER = [
+        "left_shoulder_pitch_joint",
+        "left_shoulder_roll_joint",
+        "left_shoulder_yaw_joint",
+        "left_elbow_joint",
+        "left_wrist_roll_joint",
+        "left_wrist_pitch_joint",
+        "left_wrist_yaw_joint",
+    ]
+
+    def __init__(self, target_config: torch.Tensor, duration_steps: int = 200, use_smooth: bool = True):
+        self.target_config = target_config  # shape (7,)
+        self.duration_steps = duration_steps
+        self.use_smooth = use_smooth
+        self.step = 0
+
+    def reset(self):
+        self.step = 0
+
+    def apply(self, full_action: torch.Tensor, current_joint_pos: torch.Tensor, joint_names: list[str]):
+        # Build name->index map
+        name_to_idx = {name: i for i, name in enumerate(joint_names)}
+        # Gather current positions for left-arm joints in fixed order
+        indices = []
+        current = []
+        for name in self.LEFT_ARM_JOINTS_ORDER:
+            if name in name_to_idx:
+                idx = name_to_idx[name]
+                indices.append(idx)
+                current.append(current_joint_pos[idx])
+        if len(indices) != len(self.LEFT_ARM_JOINTS_ORDER):
+            # Missing joints; skip left arm control
+            return
+        current = torch.stack(current)  # (7,)
+        # Interpolation factor
+        if self.step < self.duration_steps:
+            progress = float(self.step) / float(self.duration_steps)
+            alpha = 0.5 * (1.0 - np.cos(progress * np.pi)) if self.use_smooth else progress
+            interp = current + alpha * (self.target_config.to(current.device) - current)
+            self.step += 1
+        else:
+            interp = self.target_config.to(current.device)
+        # Write into action
+        for i, idx in enumerate(indices):
+            if idx < len(full_action):
+                full_action[idx] = interp[i]
+
+
+class DifferentialIKSolver:
+    """Thin wrapper over IsaacLab Differential IK to compute joint targets for a target EE position."""
+    def __init__(self, device: str, ik_method: str = "dls", lambda_val: float = 0.1):
+        from isaaclab.controllers.differential_ik import DifferentialIKController
+        from isaaclab.controllers.differential_ik_cfg import DifferentialIKControllerCfg
+        ik_cfg = DifferentialIKControllerCfg(
+            command_type="position",
+            use_relative_mode=False,
+            ik_method=ik_method,
+            ik_params={"lambda_val": lambda_val} if ik_method == "dls" else None,
+        )
+        self._controller = DifferentialIKController(ik_cfg, num_envs=1, device=device)
+
+    def solve(
+        self,
+        ee_pos_b: torch.Tensor,
+        ee_quat_b: torch.Tensor,
+        target_ee_pos_b: torch.Tensor,
+        jacobian: torch.Tensor,
+        joint_pos: torch.Tensor,
+    ) -> torch.Tensor:
+        # Set command and compute joint targets
+        self._controller.set_command(command=target_ee_pos_b, ee_pos=ee_pos_b, ee_quat=ee_quat_b)
+        return self._controller.compute(ee_pos_b, ee_quat_b, jacobian, joint_pos)  # (1, num_joints)
+
+
 class IKControllerActionProvider(ActionProvider):
-    """Action provider using IsaacLab's Differential IK controller for precise red block tracking"""
+    """Action provider using IsaacLab's Differential IK with a simple trajectory generator."""
     
     def __init__(self):
-        """Initialize the IK controller action provider"""
         super().__init__("IKControllerActionProvider")
-        print("[INFO] Initialized IK Controller Action Provider")
-        # Initialize left arm trajectory parameters
-        self.left_arm_trajectory_step = 0
-        self.left_arm_trajectory_duration = 100  # 500 timesteps
-        self.left_arm_target_config = torch.tensor([
-            0.0,           # left_shoulder_pitch_joint
-            0.5 * np.pi,   # left_shoulder_roll_joint
-            0.0,           # left_shoulder_yaw_joint
-            0.5 * np.pi,   # left_elbow_joint
-            0.0,           # left_wrist_roll_joint
-            0.0,           # left_wrist_pitch_joint
-            0.0            # left_wrist_yaw_joint
-        ])
-        # Initialize stabilization parameters
-        self.ik_blend_alpha = 0.2  # 0..1 blend toward IK target each step
-        self.max_delta_per_step = 0.05  # rad per step clamp to limit oscillations
+        print("[INFO] Initialized IK Controller Action Provider (modular)")
         # World-frame offset applied to the object's position (x, y, z). Negative x moves target backward.
         self.object_offset_w = torch.tensor([[-0.1, 0.0, 0.0]], dtype=torch.float32)
-        
-        # Initialize right arm trajectory parameters
-        self.right_arm_trajectory_step = 0
-        self.right_arm_trajectory_duration = 50
-        self.target_ee_pos = None
-        self.trajectory_initialized = False
-        # Detect episode resets by monitoring sudden object position jumps
-        self.last_object_pos_w = None
-        self.reset_detect_threshold = 0.03  # 3 cm shift indicates a new episode/object reset
-        # Task-space axis weights to prioritize x-axis (wx, wy, wz)
-        self.axis_weights = torch.tensor([3.0, 1.0, 1.0], dtype=torch.float32)
+        # Trajectory generator (clipped straight-line in root frame)
+        self.traj_gen = SimpleTrajectoryGenerator(max_step_m=0.03)
+        # Left arm controller (original behavior)
+        self.left_arm_controller = LeftArmTrajectoryController(
+            target_config=torch.tensor([
+                0.0,            # left_shoulder_pitch_joint
+                0.5 * np.pi,    # left_shoulder_roll_joint
+                0.0,            # left_shoulder_yaw_joint
+                0.5 * np.pi,    # left_elbow_joint
+                0.0,            # left_wrist_roll_joint
+                0.0,            # left_wrist_pitch_joint
+                0.0,            # left_wrist_yaw_joint
+            ], dtype=torch.float32),
+            duration_steps=200,
+            use_smooth=True,
+        )
+        # IK solver
+        self.ik_solver = None  # created on first use with proper device
+        # Joint selection (right arm only)
+        self._right_arm_joint_patterns = [
+            "right_shoulder_.*_joint",
+            "right_elbow_joint",
+            "right_wrist_.*_joint",
+        ]
+        self._ee_body_name = "right_hand_middle_1_link"
     
-    def get_action(self, env):
-        """Generate action using Differential IK for precise red block tracking"""
-        # Use internal step counter
-        if not hasattr(self, 'step_count'):
-            self.step_count = 0
-        else:
-            self.step_count += 1
-        
-        all_joint_names = env.scene["robot"].data.joint_names
-        full_action = torch.zeros(len(all_joint_names), device=env.device)
-        
-        # Get current joint positions
-        current_joint_pos = env.scene["robot"].data.joint_pos[0]  # Shape: (num_joints,)
+    def _ensure_solver(self, device: str):
+        if self.ik_solver is None:
+            self.ik_solver = DifferentialIKSolver(device=device, ik_method="dls", lambda_val=0.1)
 
-        # Get red block position from environment (batched)
-        object_pos_w = env.scene["object"].data.root_pos_w[:, 0:3]  # Shape: (1, 3)
-        print(f"[INFO] object_pos_w: {object_pos_w}")
-        # Apply world-frame offset to object position
+    def get_action(self, env):
+        # Prepare empty full action (absolute joint targets)
+        joint_names = env.scene["robot"].data.joint_names
+        full_action = torch.zeros(len(joint_names), device=env.device)
+
+        # Current joint positions
+        current_joint_pos = env.scene["robot"].data.joint_pos[0]
+
+        # Object position in world + offset
+        object_pos_w = env.scene["object"].data.root_pos_w[:, 0:3]
         object_pos_w = object_pos_w + self.object_offset_w.to(env.device)
-        # Detect episode reset via object position jump and reinitialize trajectory
-        if self.last_object_pos_w is None:
-            self.last_object_pos_w = object_pos_w.clone()
-        else:
-            if torch.norm(object_pos_w - self.last_object_pos_w) > self.reset_detect_threshold:
-                # Reset trajectory state for new episode
-                self.trajectory_initialized = False
-                self.right_arm_trajectory_step = 0
-                self.last_object_pos_w = object_pos_w.clone()
-        
-        # Get current end effector position and orientation using correct IsaacLab API
+
+        # Resolve scene entities and kinematics quantities
         try:
             from isaaclab.managers import SceneEntityCfg
             from isaaclab.utils.math import subtract_frame_transforms
-            
-            # Define robot entity configuration for G1 robot - restrict to RIGHT ARM joints only
+            self._ensure_solver(env.device)
+
             robot_entity_cfg = SceneEntityCfg(
-                "robot", 
-                joint_names=[
-                    "right_shoulder_.*_joint",
-                    "right_elbow_joint",
-                    "right_wrist_.*_joint",
-                ],
-                body_names=["right_hand_middle_1_link"]  # End effector body name
+                "robot",
+                joint_names=self._right_arm_joint_patterns,
+                body_names=[self._ee_body_name],
             )
-            
-            # Resolve the scene entities
             robot_entity_cfg.resolve(env.scene)
-            
-            # Get robot data
             robot = env.scene["robot"]
-            
-            # Obtain the frame index of the end-effector
+
+            # End-effector body index for Jacobian
             if robot.is_fixed_base:
                 ee_jacobi_idx = robot_entity_cfg.body_ids[0] - 1
             else:
                 ee_jacobi_idx = robot_entity_cfg.body_ids[0]
-            
-            # Get end effector pose in world frame (batched)
-            ee_pose_w = robot.data.body_pose_w[:, robot_entity_cfg.body_ids[0]]  # (1, 7)
-            root_pose_w = robot.data.root_pose_w  # (1, 7)
-            
-            # Compute end effector pose in root frame (batched -> returns (1,3)/(1,4))
+
+            # EE pose and root pose (world)
+            ee_pose_w = robot.data.body_pose_w[:, robot_entity_cfg.body_ids[0]]
+            root_pose_w = robot.data.root_pose_w
+            # Convert to root frame
             ee_pos_b, ee_quat_b = subtract_frame_transforms(
-                root_pose_w[:, 0:3], root_pose_w[:, 3:7], 
-                ee_pose_w[:, 0:3], ee_pose_w[:, 3:7]
+                root_pose_w[:, 0:3], root_pose_w[:, 3:7], ee_pose_w[:, 0:3], ee_pose_w[:, 3:7]
             )
-            
-        except Exception as e:
-            print(f"[WARNING] Failed to get end effector pose: {e}")
-            return None
-        
-        # Get Jacobian matrix using correct IsaacLab API and RIGHT ARM joint IDs only
-        try:
-            jacobian = robot.root_physx_view.get_jacobians()[:, ee_jacobi_idx, :, robot_entity_cfg.joint_ids]
-            # Ensure jacobian has correct shape: (num_envs, 6, num_controlled_joints)
-            if len(jacobian.shape) != 3:
-                print(f"[WARNING] Unexpected jacobian shape: {jacobian.shape}")
-                return None
-        except Exception as e:
-            print(f"[WARNING] Failed to get Jacobian: {e}")
-            return None
-        
-        # Calculate target end effector position using straight-line trajectory (batched)
-        try:
-            # Get robot root position in world frame (batched)
-            robot_root_pos_w = root_pose_w[:, 0:3]  # (1, 3)
-            robot_root_quat_w = root_pose_w[:, 3:7]  # (1, 4)
-            
-            # Convert object position to root frame (batched)
             identity_quat = torch.tensor([[1.0, 0.0, 0.0, 0.0]], device=env.device)
-            object_pos_root, _ = subtract_frame_transforms(
-                robot_root_pos_w, robot_root_quat_w,
-                object_pos_w, identity_quat
-            )  # (1, 3)
-            
-            # Initialize trajectory if not done yet (start of episode)
-            if not self.trajectory_initialized:
-                self.initial_ee_pos = ee_pos_b.clone()          # (1, 3)
-                self.target_ee_pos = object_pos_root.clone()    # (1, 3)
-                self.trajectory_initialized = True
-                print(f"[INFO] Initialized right arm trajectory for new episode")
-                # print(f"[INFO] Initial EE position: {self.initial_ee_pos}")
-                # print(f"[INFO] Target EE position: {self.target_ee_pos}")
-            
-            # Calculate straight-line trajectory progress
-            if self.right_arm_trajectory_step < self.right_arm_trajectory_duration:
-                progress = self.right_arm_trajectory_step / self.right_arm_trajectory_duration
-                linear_progress = progress
-                target_ee_pos_root = self.initial_ee_pos + linear_progress * (self.target_ee_pos - self.initial_ee_pos)  # (1, 3)
-                self.right_arm_trajectory_step += 1
-            else:
-                target_ee_pos_root = self.target_ee_pos  # (1, 3)
+            object_pos_b, _ = subtract_frame_transforms(
+                root_pose_w[:, 0:3], root_pose_w[:, 3:7], object_pos_w, identity_quat
+            )
+
+            # Jacobian and joint subset
+            jacobian = robot.root_physx_view.get_jacobians()[:, ee_jacobi_idx, :, robot_entity_cfg.joint_ids]
+            joint_pos = robot.data.joint_pos[:, robot_entity_cfg.joint_ids]
         except Exception as e:
-            print(f"[WARNING] Failed to calculate trajectory: {e}")
+            print(f"[WARNING] IK setup failed: {e}")
             return None
-        
-        # Use Differential IK to compute joint position changes
+
+        # Trajectory: clipped straight-line toward object
+        target_ee_pos_b = self.traj_gen.compute_target(ee_pos_b, object_pos_b)
+
+        # IK solve to get right-arm joint targets
         try:
-            from isaaclab.controllers.differential_ik import DifferentialIKController
-            from isaaclab.controllers.differential_ik_cfg import DifferentialIKControllerCfg
-            
-            # Create IK controller configuration
-            ik_cfg = DifferentialIKControllerCfg(
-                command_type="position",
-                use_relative_mode=False,
-                ik_method="dls",  # Damped least squares for stability
-                ik_params={"lambda_val": 0.1}
-            )
-            
-            # Create IK controller
-            ik_controller = DifferentialIKController(ik_cfg, num_envs=1, device=env.device)
-            
-            # Set target position command (already batched as (1,3)/(1,4))
-            ik_controller.set_command(
-                command=target_ee_pos_root,  # (1, 3)
-                ee_pos=ee_pos_b,              # (1, 3)
-                ee_quat=ee_quat_b             # (1, 4)
-            )
-            
-            # Get joint positions for the controlled RIGHT ARM joints
-            joint_pos = robot.data.joint_pos[:, robot_entity_cfg.joint_ids]  # (1, num_controlled_joints)
-            
-            # Compute target joint positions with task-space axis prioritization (weighted DLS on position rows)
-            # Prepare weighted task-space error and Jacobian rows (x-priority)
-            weights = self.axis_weights.to(env.device).view(1, 3)           # (1,3)
-            pos_error = (target_ee_pos_root - ee_pos_b)                      # (1,3)
-            e_w = pos_error * weights                                        # (1,3)
-            J_pos = jacobian[:, 0:3, :]                                      # (1,3,nJ)
-            J_w = J_pos * weights.unsqueeze(-1)                               # (1,3,nJ)
-            # Damped least-squares solve: delta = J^T (J J^T + λ^2 I)^-1 e
-            lambda_val = ik_cfg.ik_params.get("lambda_val", 0.1)
-            J_w_T = torch.transpose(J_w, 1, 2)                                # (1,nJ,3)
-            I3 = torch.eye(3, device=env.device).unsqueeze(0)                 # (1,3,3)
-            A = J_w @ J_w_T + (lambda_val ** 2) * I3                          # (1,3,3)
-            delta = J_w_T @ torch.inverse(A) @ e_w.unsqueeze(-1)              # (1,nJ,1)
-            target_joint_pos = joint_pos + delta.squeeze(-1)                  # (1,nJ)
-            
-            # Blend toward the target to reduce oscillations
-            target_joint_pos = (1.0 - self.ik_blend_alpha) * joint_pos + self.ik_blend_alpha * target_joint_pos
-            
-            # Extract target joint positions and ensure shape is (num_controlled_joints,)
+            target_joint_pos = self.ik_solver.solve(
+                ee_pos_b=ee_pos_b,
+                ee_quat_b=ee_quat_b,
+                target_ee_pos_b=target_ee_pos_b,
+                jacobian=jacobian,
+                joint_pos=joint_pos,
+            )  # (1, num_right_joints)
             target_joint_pos = target_joint_pos.squeeze(0)
-            if len(target_joint_pos.shape) > 1:
-                target_joint_pos = target_joint_pos.flatten()
-            
-            # Clamp per-step delta to avoid large swings
-            current_right = current_joint_pos[robot_entity_cfg.joint_ids]
-            delta = target_joint_pos - current_right
-            delta = torch.clamp(delta, -self.max_delta_per_step, self.max_delta_per_step)
-            target_joint_pos = current_right + delta
-            
-            # Clamp joint positions to reasonable ranges
-            target_joint_pos = torch.clamp(target_joint_pos, -3.14, 3.14)
-            
-            # Create a full joint position vector for all joints
-            full_target_joint_pos = current_joint_pos.clone()
-            
-            # Apply IK results only to the RIGHT ARM controlled joints resolved in the entity cfg
-            for i, joint_idx in enumerate(robot_entity_cfg.joint_ids):
-                if joint_idx < len(full_target_joint_pos) and i < len(target_joint_pos):
-                    full_target_joint_pos[joint_idx] = target_joint_pos[i]
-        except ImportError as e:
-            print(f"[WARNING] IsaacLab Differential IK not available: {e}")
-            return None
+            # Fill action with right-arm targets
+            for i, j_idx in enumerate(robot_entity_cfg.joint_ids):
+                if j_idx < len(full_action) and i < len(target_joint_pos):
+                    full_action[j_idx] = target_joint_pos[i]
         except Exception as e:
-            print(f"[WARNING] Exception in IK computation: {e}")
-            import traceback
-            traceback.print_exc()
+            print(f"[WARNING] IK solve failed: {e}")
             return None
-        
-        # Define arm joint indices for G1 robot (left arm only for auxiliary motion)
-        arm_joint_indices = {
-            "left_arm": [11, 15, 19, 21, 23, 25, 27],     # left arm joints
-            "right_arm": [12, 16, 20, 22, 24, 26, 28],    # kept for reference; RIGHT arm now resolved dynamically
-            "left_hand": [31, 37, 41, 30, 36, 29, 35],    # left hand joints
-            "right_hand": [34, 40, 42, 33, 39, 32, 38]    # right hand joints
-        }
-        
-        # Fill the action vector with RIGHT ARM targets from full_target_joint_pos using resolved IDs
-        for joint_idx in robot_entity_cfg.joint_ids:
-            if joint_idx < len(full_action):
-                full_action[joint_idx] = full_target_joint_pos[joint_idx]
-        
-        # Generate smooth left arm trajectory over 500 timesteps
-        left_arm_current = torch.tensor([
-            current_joint_pos[arm_joint_indices["left_arm"][0]],  # left_shoulder_pitch_joint
-            current_joint_pos[arm_joint_indices["left_arm"][1]],  # left_shoulder_roll_joint
-            current_joint_pos[arm_joint_indices["left_arm"][2]],  # left_shoulder_yaw_joint
-            current_joint_pos[arm_joint_indices["left_arm"][3]],  # left_elbow_joint
-            current_joint_pos[arm_joint_indices["left_arm"][4]],  # left_wrist_roll_joint
-            current_joint_pos[arm_joint_indices["left_arm"][5]],  # left_wrist_pitch_joint
-            current_joint_pos[arm_joint_indices["left_arm"][6]]   # left_wrist_yaw_joint
-        ], device=env.device)
-        
-        # Calculate interpolation progress (0 to 1)
-        if self.left_arm_trajectory_step < self.left_arm_trajectory_duration:
-            progress = self.left_arm_trajectory_step / self.left_arm_trajectory_duration
-            # Use smooth interpolation (ease-in-out)
-            smooth_progress = 0.5 * (1 - np.cos(progress * np.pi))
-            
-            # Interpolate between current and target positions
-            left_arm_target = self.left_arm_target_config.to(env.device)
-            left_arm_interpolated = left_arm_current + smooth_progress * (left_arm_target - left_arm_current)
-            
-            # Apply interpolated positions to left arm joints
-            for i, joint_idx in enumerate(arm_joint_indices["left_arm"]):
-                if joint_idx < len(full_action):
-                    full_action[joint_idx] = left_arm_interpolated[i]
-            
-            self.left_arm_trajectory_step += 1
-            
-        else:
-            # Trajectory completed, use target configuration
-            for i, joint_idx in enumerate(arm_joint_indices["left_arm"]):
-                if joint_idx < len(full_action):
-                    full_action[joint_idx] = self.left_arm_target_config[i].to(env.device)
-        
-        # Keep hands in neutral position
-        left_hand_neutral = torch.zeros(7, device=env.device)
-        right_hand_neutral = torch.zeros(7, device=env.device)
-        
-        for i, joint_idx in enumerate(arm_joint_indices["left_hand"]):
-            if joint_idx < len(full_action):
-                full_action[joint_idx] = left_hand_neutral[i]
-        
-        for i, joint_idx in enumerate(arm_joint_indices["right_hand"]):
-            if joint_idx < len(full_action):
-                full_action[joint_idx] = right_hand_neutral[i]
-        
+
+        # Apply left arm trajectory (kept from original behavior)
+        self.left_arm_controller.apply(
+            full_action=full_action,
+            current_joint_pos=current_joint_pos,
+            joint_names=joint_names,
+        )
+
         return full_action.unsqueeze(0) 
