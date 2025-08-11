@@ -271,8 +271,23 @@ def convert(source_dir: Path, target_dir: Path, chunk_size: int = 1000, overwrit
     modality_json_path = meta_dir / "modality.json"
     stats_json_path = meta_dir / "stats.json"
 
-    # Task mapping (single-task dataset)
+    # Pre-scan unique task strings (goals) across episodes to build a stable index mapping
     goals = []
+    for ep_dir in episodes:
+        json_file = ep_dir / "data.json"
+        if not json_file.exists():
+            continue
+        content = read_episode_json(ep_dir)
+        text = content.get("text", {})
+        goal = text.get("goal", "Touch the red block on the table with the robot's right hand.")
+        goals.append(goal)
+    uniq_goals = []
+    seen_goals = set()
+    for g in goals:
+        if g not in seen_goals:
+            seen_goals.add(g)
+            uniq_goals.append(g)
+    goal_to_idx = {g: i for i, g in enumerate(uniq_goals)}
 
     total_frames = 0
     fps = 20
@@ -289,7 +304,7 @@ def convert(source_dir: Path, target_dir: Path, chunk_size: int = 1000, overwrit
 
     global_index_counter = 0
 
-    # First pass: convert episodes
+    # Convert episodes
     with episodes_jsonl_path.open("w") as ep_f:
         for ep_idx, ep_dir in enumerate(episodes):
             json_file = ep_dir / "data.json"
@@ -303,7 +318,7 @@ def convert(source_dir: Path, target_dir: Path, chunk_size: int = 1000, overwrit
             info = content.get("info", {})
             text = content.get("text", {})
             goal = text.get("goal", "Touch the red block on the table with the robot's right hand.")
-            goals.append(goal)
+            task_idx_val = goal_to_idx.get(goal, 0)
 
             fps = int(info.get("image", {}).get("fps", fps))
 
@@ -397,7 +412,7 @@ def convert(source_dir: Path, target_dir: Path, chunk_size: int = 1000, overwrit
             # write parquet for episode
             out_parquet = data_root / f"episode_{ep_idx:06d}.parquet"
             write_parquet_for_episode(
-                out_parquet, states, actions, img_state_delta, timestamps, frame_indices, ep_idx, global_indices, 0
+                out_parquet, states, actions, img_state_delta, timestamps, frame_indices, ep_idx, global_indices, task_idx_val
             )
 
             # copy or create video
@@ -423,15 +438,9 @@ def convert(source_dir: Path, target_dir: Path, chunk_size: int = 1000, overwrit
             all_frame_idx.extend(frame_indices)
             all_episode_idx.extend([ep_idx] * ep_len)
             all_index.extend(global_indices)
-            all_task_idx.extend([0] * ep_len)
+            all_task_idx.extend([task_idx_val] * ep_len)
 
-    # tasks.jsonl (single task with index 0)
-    uniq_goals = []
-    seen = set()
-    for g in goals:
-        if g not in seen:
-            seen.add(g)
-            uniq_goals.append(g)
+    # tasks.jsonl (unique tasks with indices)
     with tasks_jsonl_path.open("w") as tf:
         for i, g in enumerate(uniq_goals):
             tf.write(json.dumps({"task_index": i, "task": g}) + "\n")
@@ -445,6 +454,8 @@ def convert(source_dir: Path, target_dir: Path, chunk_size: int = 1000, overwrit
             sample_video = vids[0]
     codec, pix_fmt = probe_video_codec_pixfmt(sample_video) if sample_video else ('h264','yuv420p')
     info_obj = build_info_json(total_episodes=len(episodes), total_frames=total_frames, fps=fps, codec=codec, pix_fmt=pix_fmt)
+    # reflect the actual number of tasks discovered
+    info_obj["total_tasks"] = len(uniq_goals)
     with info_json_path.open("w") as f:
         json.dump(info_obj, f, indent=4)
 
