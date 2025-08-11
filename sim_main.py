@@ -63,6 +63,7 @@ parser.add_argument("--episode_image_size", type=str, default="640,480", help="e
 parser.add_argument("--episode_save_steps", type=int, default=1000, help="save episode every N steps")
 parser.add_argument("--episode_max_length", type=int, default=1000, help="maximum episode length in steps")
 parser.add_argument("--enable_video", action="store_true", default=False, help="enable MP4 video recording")
+parser.add_argument("--data_collection_task", type=str, default=None, help="override EpisodeWriter goal text in saved metadata")
 
 # add AppLauncher parameters
 AppLauncher.add_app_launcher_args(parser)
@@ -228,6 +229,13 @@ def main():
             print(f"[INFO] Episode max length: {args_cli.episode_max_length} steps")
             if args_cli.enable_video:
                 print(f"[INFO] MP4 video recording enabled")
+            # Override goal text if provided via CLI
+            if args_cli.data_collection_task is not None and str(args_cli.data_collection_task).strip() != "":
+                try:
+                    episode_writer.text["goal"] = str(args_cli.data_collection_task).strip()
+                    print(f"[INFO] Overriding EpisodeWriter goal: {episode_writer.text['goal']}")
+                except Exception as _e:
+                    print(f"[WARNING] Failed to override EpisodeWriter goal: {_e}")
             
         except Exception as e:
             print(f"[WARNING] Failed to initialize EpisodeWriter: {e}")
