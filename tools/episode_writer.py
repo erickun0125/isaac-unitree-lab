@@ -11,16 +11,15 @@ import logging_mp
 logger_mp = logging_mp.get_logger(__name__)
 
 class EpisodeWriter():
-    def __init__(self, task_dir, frequency=30, image_size=[640, 480], rerun_log = True, enable_video=False):
+    def __init__(self, task_dir, frequency=30, image_size=[640, 480], rerun_log = True):
         """
         image_size: [width, height]
-        enable_video: whether to record MP4 videos
+        Video is always recorded and saved alongside other episode data
         """
         logger_mp.info("==> EpisodeWriter initializing...\n")
         self.task_dir = task_dir
         self.frequency = frequency
         self.image_size = image_size
-        self.enable_video = enable_video
 
         self.rerun_log = rerun_log
         if self.rerun_log:
@@ -51,8 +50,7 @@ class EpisodeWriter():
         self.worker_thread = Thread(target=self.process_queue)
         self.worker_thread.start()
 
-        # Video recording
-        self.video_writer = None
+        # Video recording (always enabled)
         self.video_frames = []
 
         logger_mp.info("==> EpisodeWriter initialized successfully.\n")
@@ -114,11 +112,10 @@ class EpisodeWriter():
         os.makedirs(self.depth_dir, exist_ok=True)
         os.makedirs(self.audio_dir, exist_ok=True)
         
-        # Initialize video recording if enabled
-        if self.enable_video:
-            self.video_frames = []
-            self.video_path = os.path.join(self.episode_dir, f"episode_{str(self.episode_id).zfill(4)}.mp4")
-            logger_mp.info(f"==> Video recording enabled: {self.video_path}")
+        # Initialize video recording
+        self.video_frames = []
+        self.video_path = os.path.join(self.episode_dir, f"episode_{str(self.episode_id).zfill(4)}.mp4")
+        logger_mp.info(f"==> Video path set: {self.video_path}")
         
         if self.rerun_log:
             self.online_logger = RerunLogger(prefix="online/", IdxRangeBoundary = 60, memory_limit="300MB")
@@ -181,8 +178,8 @@ class EpisodeWriter():
                     # Convert numpy array to file path for JSON serialization
                     item_data['colors'][color_key] = os.path.join('colors', color_name)
                     
-                    # Collect video frames if video recording is enabled
-                    if self.enable_video and color_key == 'head':  # Only record head camera
+                    # Collect video frames from head camera
+                    if color_key == 'head':
                         self.video_frames.append(color.copy())
 
         # Save depths and convert to file paths
@@ -229,8 +226,8 @@ class EpisodeWriter():
         with open(self.json_path, 'w', encoding='utf-8') as jsonf:
             jsonf.write(json.dumps(self.data, indent=4, ensure_ascii=False))
         
-        # Save video if enabled and frames are available
-        if self.enable_video and self.video_frames:
+        # Save video if frames are available
+        if self.video_frames:
             try:
                 self._save_video()
                 logger_mp.info(f"==> Video saved successfully to {self.video_path}")

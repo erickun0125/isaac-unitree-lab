@@ -62,7 +62,7 @@ parser.add_argument("--episode_frequency", type=int, default=20, help="episode w
 parser.add_argument("--episode_image_size", type=str, default="640,480", help="episode writer image size (width,height)")
 parser.add_argument("--episode_save_steps", type=int, default=1000, help="save episode every N steps")
 parser.add_argument("--episode_max_length", type=int, default=1000, help="maximum episode length in steps")
-parser.add_argument("--enable_video", action="store_true", default=False, help="enable MP4 video recording")
+# Video is always recorded by EpisodeWriter; flag removed
 parser.add_argument("--data_collection_task", type=str, default=None, help="override EpisodeWriter goal text in saved metadata")
 
 # add AppLauncher parameters
@@ -219,7 +219,6 @@ def main():
                 frequency=args_cli.episode_frequency,
                 image_size=image_size,
                 rerun_log=args_cli.rerun_log,
-                enable_video=args_cli.enable_video
             )
             print(f"[INFO] EpisodeWriter created successfully")
             print(f"[INFO] Data will be saved to: {args_cli.generate_data_dir}")
@@ -227,8 +226,7 @@ def main():
             print(f"[INFO] Image size: {image_size}")
             print(f"[INFO] Episode save frequency: every {args_cli.episode_save_steps} steps")
             print(f"[INFO] Episode max length: {args_cli.episode_max_length} steps")
-            if args_cli.enable_video:
-                print(f"[INFO] MP4 video recording enabled")
+            print(f"[INFO] MP4 video recording is enabled by default")
             # Override goal text if provided via CLI
             if args_cli.data_collection_task is not None and str(args_cli.data_collection_task).strip() != "":
                 try:
