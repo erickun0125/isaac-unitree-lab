@@ -1,416 +1,138 @@
-<div align="center">
-  <h1 align="center"> unitree_sim_isaaclab </h1>
-  <h3 align="center"> Unitree Robotics </h3>
-  <p align="center">
-    <a> English </a> | <a href="README_zh-CN.md">中文</a> 
-  </p>
-</div>
+# Isaac-Unitree-Lab: GR00T VLA Pipeline for Unitree G1
 
-## Important Notes First
-- Please use the [officially recommended](https://isaac-sim.github.io/IsaacLab/main/source/setup/installation/index.html) hardware resources for deployment
-- The simulator may take some time to load resources during its first startup, and the waiting time depends on hardware performance and network environment
-- After the simulator starts running, it will send/receive the same DDS topics as the real robot (Please note to distinguish between the simulator and real robot if there is a real robot running on the same network). For specific DDS usage, please refer to[G1 Control](https://github.com/unitreerobotics/unitree_sdk2_python/tree/master/example/g1) and [Dex3 Dexterous Hand Control](https://github.com/unitreerobotics/unitree_sdk2/blob/main/example/g1/dex3/g1_dex3_example.cpp)
-- After the virtual scene starts up, please click PerspectiveCamera -> Cameras -> PerspectiveCamera to view the main view scene. The operation steps are shown below:
-<table align="center">
-    <tr>
-    <td align="center">
-        <img src="./img/mainview.png" width="300" alt="G1-gripper-cylinder"/>
-      <br/>
-      <code>Main View Finding Steps</code>
-    </td>
-    </tr>
-</table>
+[![IsaacSim](https://img.shields.io/badge/IsaacSim-4.5.0-silver.svg)](https://docs.isaacsim.omniverse.nvidia.com/latest/index.html)
+[![Python](https://img.shields.io/badge/python-3.10-blue.svg)](https://docs.python.org/3/whatsnew/3.10.html)
+[![License](https://img.shields.io/badge/license-Apache--2.0-yellow.svg)](https://opensource.org/licenses/Apache-2.0)
 
-## 1、 📖 Introduction
+An Isaac Lab-based implementation for **data collection** and **GR00T inference** components of the NVIDIA GR00T VLA pipeline for Unitree G1 humanoid robots. This repository extends `unitree_sim_isaaclab` to provide essential tools for collecting high-quality demonstration data and deploying trained GR00T policies to both simulation and real-world Unitree G1 robots.
 
-This project is built on **Isaac Lab** to simulate **Unitree robots** in various tasks, facilitating data collection, playback, generation, and model validation. It can be used in conjunction with the [xr_teleoperate](https://github.com/unitreerobotics/xr_teleoperate) repository for dataset collection. The project adopts the same DDS communication protocol as the real robot to enhance code generality and ease of use.
+## Pipeline Integration Overview
+
+This repository serves as a key component in the complete GR00T VLA pipeline:
+
+**Full Pipeline Architecture:**
+1. **Data Collection** ← **[This Repository]** - Custom Isaac Lab environments with multiple control interfaces
+2. **Data Conversion** ← [External Repository] - Transform simulation data to GR00T training format  
+3. **GR00T Training** ← [External Repository] - Fine-tune GR00T VLA models on collected datasets
+4. **GR00T Inference** ← **[This Repository]** - Deploy trained policies to Unitree G1 robots
 
 
-Currently, this project uses Unitree G1 with gripper (G1-29dof-gripper) and Unitree G1 with three-finger dexterous hand (G1-29dof-dex3) to build simulation scenarios for different tasks. The specific task scene names and illustrations are shown in the table below:
+## Key Features
 
-<table align="center">
-  <tr>
-    <th>G1-29dof-gripper</th>
-    <th>G1-29dof-dex3</th>
-    <th>G1-29dof-inspire</th>
-  </tr>
-  <tr>
-    <td align="center">
-      <img src="./img/pickplace_clinder_g129_dex1.png" width="300" alt="G1-gripper-cylinder"/>
-      <br/>
-      <code>Isaac-PickPlace-Cylinder-G129-Dex1-Joint</code>
-    </td>
-    <td align="center">
-      <img src="./img/pickplace_clinder_g129_dex3.png" width="300" alt="G1-dex3-cylinder"/>
-      <br/>
-      <code>Isaac-PickPlace-Cylinder-G129-Dex3-Joint</code>
-    </td>
-    <td align="center">
-      <img src="./img/Isaac-PickPlace-Cylinder-G129-Inspire-Joint.png" width="300" alt="G1-dex3-cylinder"/>
-      <br/>
-      <code>Isaac-PickPlace-Cylinder-G129-Inspire-Joint</code>
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-      <img src="./img/pickplace_redblock_g129_dex1.png" width="300" alt="G1-gripper-redblock"/>
-      <br/>
-      <code>Isaac-PickPlace-RedBlock-G129-Dex1-Joint</code>
-    </td>
-    <td align="center">
-      <img src="./img/pickplace_redblock_g129_dex3.png" width="300" alt="G1-dex3-redblock"/>
-      <br/>
-      <code>Isaac-PickPlace-RedBlock-G129-Dex3-Joint</code>
-    </td>
-    <td align="center">
-      <img src="./img/Isaac-PickPlace-RedBlock-G129-Inspire-Joint.png" width="300" alt="G1-dex3-redblock"/>
-      <br/>
-      <code>Isaac-PickPlace-RedBlock-G129-Inspire-Joint</code>
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-      <img src="./img/stack_rgyblock_g129_dex1.png" width="300" alt="G1-gripper-redblock"/>
-      <br/>
-      <code>Isaac-Stack-RgyBlock-G129-Dex1-Joint</code>
-    </td>
-    <td align="center">
-      <img src="./img/stack_rgyblock_g129_dex3.png" width="300" alt="G1-dex3-redblock"/>
-      <br/>
-      <code>Isaac-Stack-RgyBlock-G129-Dex3-Joint</code>
-    </td>
-    <td align="center">
-      <img src="./img/Isaac-Stack-RgyBlock-G129-Inspire-Joint.png" width="300" alt="G1-dex3-redblock"/>
-      <br/>
-      <code>Isaac-Stack-RgyBlock-G129-Inspire-Joint</code>
-    </td>
-  </tr>
-</table>
+### GR00T Action Provider (Core Component)
+Action provider that integrates NVIDIA GR00T VLA models with Unitree G1 simulation:
 
-## 2、⚙️ Environment Setup and Running
+- **Queue System for Action Chunk**: 16-step action horizon with intelligent caching for optimal inference performance  
+- **IsaacLab to GR00T Joint Configuration Mapping**: Conversion between GR00T's 28-joint space and G1's 43-joint configuration
+- **Real-time Optimization**: 4-step denoising process for responsive policy execution
+- **Robust Error Handling**: Comprehensive validation and debugging capabilities for production deployment
 
-This project requires Isaac Sim 4.5.0 and Isaac Lab. You can refer to the [official installation guide](https://isaac-sim.github.io/IsaacLab/main/source/setup/installation/pip_installation.html)  or follow the steps below. The installation steps differ between Ubuntu 20.04 and Ubuntu 22.04 or later, so please follow the appropriate instructions based on your system version.
+### Data Collection Action Providers
+- **IKControllerActionProvider**: Differential IK-based precise control for generating high-quality demonstrations
+- **KeyboardActionProvider**: Real-time keyboard control interface for intuitive teleoperation
 
-### 2.1 Installation on Ubuntu 22.04 and Later
+### Custom Isaac Lab Environments
+- **Touch Red Block**: Single object manipulation task for collecting basic manipulation demonstrations
+- **Touch Red or Blue Block**: Multi-object selective manipulation for collecting advanced reasoning data
 
-- **Create Virtual Environment**
+## Architecture
 
 ```
-conda create -n unitree_sim_env python=3.10
-conda activate unitree_sim_env
-```
-- **Install Pytorch**
-
-This needs to be installed according to your CUDA version. Please refer to the [official PyTorch installation guide](https://pytorch.org/get-started/locally/). The following example uses CUDA 12:
-
-```
-pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu121
-```
-- **Install Isaac Sim 4.5.0**
-
-```
-pip install --upgrade pip
-
-pip install 'isaacsim[all,extscache]==4.5.0' --extra-index-url https://pypi.nvidia.com
-```
-Verify successful installation:
-```
-isaacsim
-```
-First execution will show: Do you accept the EULA? (Yes/No):  Yes
-
--  **Install Isaac Lab**
-
-The current IsaacLab version used is 91ad4944f2b7fad29d52c04a5264a082bcaad71d
-
-```
-git clone git@github.com:isaac-sim/IsaacLab.git
-
-sudo apt install cmake build-essential
-
-cd IsaacLab
-
-./isaaclab.sh --install 
-
+Isaac-Unitree-Lab/
+├── action_provider/
+│   ├── action_provider_gr00t.py          # GR00T VLA model integration (CORE)
+│   ├── action_provider_IK_controller.py  # Differential IK controller
+│   └── action_provider_keyboard.py       # Keyboard control interface
+├── tasks/g1_tasks/
+│   ├── touch_redblock_g1_29dof_dex3/     # Red block touch environment
+│   └── touch_red_or_blue_block_g1_29dof_dex3/  # Multi-block selection environment
+└── robots/unitree/                        # G1 robot configurations
 ```
 
-Verify successful installation:
-```
-python scripts/tutorials/00_sim/create_empty.py
-or
-./isaaclab.sh -p scripts/tutorials/00_sim/create_empty.py
-```
+## Usage
 
-- **Install unitree_sdk2_python**
+### Repository Components
 
-```
-git clone https://github.com/unitreerobotics/unitree_sdk2_python
-
-cd unitree_sdk2_python
-
-pip3 install -e .
-```
-
-- **Install other dependencies**
-```
-pip install -r requirements.txt
+#### 1. Data Collection (Provided)
+```bash
+# Collect data using IK controller
+  python sim_main.py \
+      --device cpu \
+      --enable_cameras \
+      --task Isaac-Touch-RedBlock-G129-Dex3-Joint \
+      --action_source ik_controller \
+      --enable_dex3_dds \
+      --robot_type g129 \
+      --enable_episode_writer \
+      --generate_data_dir ./g1_sim_data_red \
+		  --enable_video \
+		  --data_collection_task "Touch the red block with right hand"
 ```
 
-### 2.2 Installation on Ubuntu 20.04
+#### 2. Data Conversion & GR00T Training (External)
+*These steps are handled by external repositories in the complete pipeline:*
+- Data conversion: Transform collected Isaac Lab data to GR00T training format
+- Model training: Fine-tune GR00T VLA models on the converted datasets
+- Checkpoint generation: Produce trained policy checkpoints for deployment
 
-- **Download Isaac Sim Binary**
+#### 3. GR00T Policy Deployment (Provided)
+```bash
+# Set GR00T checkpoint path
+CHECKPOINT_PATH="/path/to/fine-tuned/checkpoint-15000"
 
-Download the [Isaac Sim 4.5.0 binary](https://docs.isaacsim.omniverse.nvidia.com/4.5.0/installation/download.html) and extract it.
-
-Assume the path to Isaac Sim is ``/home/unitree/tools/isaac-sim``. Follow the steps below:
-
-- **Set environment variables**
-
-Please replace with your own path
-
-```
-export ISAACSIM_PATH="${HOME}/tools/isaac-sim"            
-export ISAACSIM_PYTHON_EXE="${ISAACSIM_PATH}/python.sh"  
-```
-Verify the setup:
-```
-${ISAACSIM_PATH}/isaac-sim.sh
-# or
-${ISAACSIM_PYTHON_EXE} -c "print('Isaac Sim configuration is now complete.')"
-
-Note: All conda environments (including base) must be deactivated before running this.
-```
-**Note:** You can add the above commands to your ~/.bashrc file for convenience.
-
-- **Install Isaac Lab**
-
-Using IsaacLab commit `91ad4944f2b7fad29d52c04a5264a082bcaad71d`
-
-```
-git clone git@github.com:isaac-sim/IsaacLab.git
-
-sudo apt install cmake build-essential
-
-cd IsaacLab
-
-ln -s ${HOME}/tools/isaac-sim/ _isaac_sim     (Please replace with your own path)
-
-./isaaclab.sh --conda unitree_sim_env
-
-conda activate unitree_sim_env
-
-./isaaclab.sh --install
-
+# Deploy to simulation - Red block task
+  python sim_main.py \
+      --device cuda \
+      --enable_cameras \
+      --task Isaac-Touch-RedOrBlueBlock-G129-Dex3-Joint \
+      --action_source policy \
+      --enable_dex3_dds \
+      --robot_type g129 \
+      --checkpoint_path CHECKPOINT_PATH \
+      --policy_device cuda \
+      --task_description "Touch the blue block with right hand"
 ```
 
-- **Install unitree_sdk2_python**
+## Environment Configuration
 
-```
-git clone https://github.com/unitreerobotics/unitree_sdk2_python
+### Touch Red Block Environment
+- **Objective**: Touch and move the red block to demonstrate basic manipulation skills
+- **Success Criteria**: Block displacement  0.01m from initial position
+- **Observations**: 29DOF joint states + DEX3 finger states + camera images
 
-cd unitree_sdk2_python
+### Touch Red or Blue Block Environment  
+- **Objective**: Selective manipulation of specified colored blocks for advanced reasoning
+- **Target Selection**: `target_block` parameter specifies "red" or "blue"
+- **Success Criteria**: Only the selected block moves > 0.01m
+- **Dynamic Placement**: Random positioning of red/blue blocks for variability
 
-pip3 install -e .
+## Citation
 
-```
+If you use this work in your research, please cite:
 
-- **Install other dependencies**
-
-```
-pip install -r requirements.txt
-```
-### 2.3 Run Program
-
-#### 2.3.1 Teleoperation
-
-```
-python sim_main.py --device cpu  --enable_cameras  --task  Isaac-PickPlace-Cylinder-G129-Dex1-Joint    --enable_gripper_dds --robot_type g129
-```
-
-- --task: Task name, corresponding to the task names in the table above
-- --enable_gripper_dds/--enable_dex3_dds: Represent enabling DDS for two-finger gripper/three-finger dexterous hand respectively  
-- --robot_type: Robot type, currently has 29-DOF unitree g1 (g129)
-
-#### 2.3.2 Data Replay
-
-```
-python sim_main.py --device cpu  --enable_cameras  --task Isaac-Stack-RgyBlock-G129-Dex1-Joint     --enable_gripper_dds --robot_type g129 --replay  --file_path "/home/unitree/Code/xr_teleoperate/teleop/utils/data" 
-```
-- --replay: Specifies whether to perform data replay.
-
-- --file_path: Directory where the dataset is stored (please update this to your own dataset path).
-
-
-**Note:** The dataset format used here is consistent with the one recorded via teleoperation in [xr_teleoperate](https://github.com/unitreerobotics/xr_teleoperate) .
-
-#### 2.3.3 Data Generation
-During data replay, by modifying lighting conditions and camera parameters and re-capturing image data, more diverse visual features can be generated for data augmentation, thereby improving the model’s generalization ability.
-```
-python sim_main.py --device cpu  --enable_cameras  --task Isaac-Stack-RgyBlock-G129-Dex1-Joint     --enable_gripper_dds --robot_type g129 --replay  --file_path "/home/unitree/Code/xr_teleoperate/teleop/utils/data" --generate_data --generate_data_dir "./data2"
+```bibtex
+@misc{isaac_rl_quad_humanoid,
+  title={Isaac Lab Unitree Environments for G1},
+  author={[Kyungseo Park]},
+  year={2025},
+  note={feat/gr00t branch: Integrate NVIDIA GR00T Action Provider}
+}
 ```
 
-- --generate_data: Enables generation of new data.
+## License
 
-- --generate_data_dir: Directory to store the newly generated data.
+This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENSE) file for details.
 
-- --rerun_log: Enables logging during data generation.
+## References
 
-- --modify_light: Enables modification of lighting conditions (you need to adjust the update_light function in main accordingly).
+- [Isaac Lab Documentation](https://isaac-lab.readthedocs.io/)
+- [NVIDIA GR00T](https://developer.nvidia.com/gr00t)
+- [Unitree G1 Robot](https://www.unitree.com/g1/)
 
-- --modify_camera: Enables modification of camera parameters (you need to adjust the batch_augment_cameras_by_name function in main accordingly).
+---
 
-**Note:**
-If you wish to modify lighting or camera parameters, please tune and test the parameters carefully before performing large-scale data generation.
-
-## 3、Task Scene Construction
-
-### 3.1 Code Structure
-
-```
-unitree_sim_isaaclab/
-│
-├── action_provider                   [Action providers, provides interfaces for reading file actions, receiving DDS actions, policy-generated actions, etc. Currently mainly uses DDS-based action acquisition]
-│
-├── dds                               [DDS communication module, implements DDS communication for g1, gripper, and three-finger dexterous hand]
-│
-├── image_server                      [Image publishing service, uses ZMQ for image publishing]
-│
-├── layeredcontrol                    [Low-level control module, gets actions and sets them in virtual environment]
-│
-├── robots                            [Basic robot configurations]
-│
-├── tasks                             [Task-related files]
-│   ├── common_config
-│   │     ├── camera_configs.py       [Camera placement related configurations]
-│   │     ├── robot_configs.py        [Robot setup related configurations]
-│   │
-│   ├── common_event
-│   │      ├── event_manager.py       [Event registration management]  
-│   │
-│   ├── common_observations
-│   │      ├── camera_state.py        [Camera data acquisition]  
-│   │      ├── dex3_state.py          [Three-finger dexterous hand data acquisition]
-│   │      ├── g1_29dof_state.py      [Robot state data acquisition]
-│   │      ├── gripper_state.py       [Gripper data acquisition]
-│   │
-│   ├── common_scene                
-│   │      ├── base_scene_pickplace_cylindercfg.py         [Common scene for cylinder grasping task]  
-│   │      ├── base_scene_pickplace_redblock.py            [Common scene for red block grasping task] 
-│   │
-│   ├── common_termination                                 [Judgment of whether objects in different tasks exceed specified working range]
-│   │      ├── base_termination_pick_place_cylinder         
-│   │      ├── base_termination_pick_place_redblock 
-│   │
-│   ├── g1_tasks                                            [All g1-related tasks]
-│   │      ├── pick_place_cylinder_g1_29dof_dex1            [Cylinder grasping task]
-│   │      │     ├── mdp                                      
-│   │      │     │     ├── observations.py                  [Observation data]
-│   │      │     │     ├── terminations.py                  [Termination judgment conditions]
-│   │      │     ├── __init__.py                            [Task name registration]  
-│   │      │     ├── pickplace_cylinder_g1_29dof_dex1_joint_env_cfg.py           [Task-specific scene import and related class initialization]
-│   │      ├── ...
-│   │      ├── __init__.py                                  [Display all task names existing in g1]
-│   ├── utils                                               [Utility functions]
-├── tools                                                   [USD conversion and modification related tools]
-├── usd                                                     [USD model files]
-├── sim_main.py                                             [Main function] 
-├── reset_pose_test.py                                      [Test function for object position reset] 
-```
-
-### 3.2 Task Scene Construction Steps
-If using existing robot configurations (G1-29dof-gripper, G1-29dof-dex3) to build new task scenes, just follow the steps below:
-
-#### 3.2.1、Build Common Parts of Task Scene (i.e., scenes other than the robot)
-According to existing task configurations, add new task common scene configurations in the common_scene directory. You can refer to existing task common configuration files.
-#### 3.2.2 Termination or Object Reset Condition Judgment
-Add termination or object reset judgment conditions according to your scene needs in the common_termination directory
-#### 3.2.3 Add and Register Tasks
-Add new task directories in the g1_tasks directory and modify related files following existing tasks. Taking the pick_place_cylinder_g1_29dof_dex1 task as an example:
-
-- observations.py: Add corresponding observation functions, just import the corresponding files as needed
- ```
-
-# Copyright (c) 2025, Unitree Robotics Co., Ltd. All Rights Reserved.
-# License: Apache License, Version 2.0  
-from tasks.common_observations.g1_29dof_state import get_robot_boy_joint_states
-from tasks.common_observations.gripper_state import get_robot_gipper_joint_states
-from tasks.common_observations.camera_state import get_camera_image
-
-# ensure functions can be accessed by external modules
-__all__ = [
-    "get_robot_boy_joint_states",
-    "get_robot_gipper_joint_states", 
-    "get_camera_image"
-]
-
- ```
-- terminations.py: Add corresponding condition judgment functions, import corresponding files from common_termination
- ```
- from tasks.common_termination.base_termination_pick_place_cylinder import reset_object_estimate
-__all__ = [
-"reset_object_estimate"
-]
- ```
-
-- pick_place_cylinder_g1_29dof_dex1/```__init__.py ```
-
-Add ```__init__.py``` in the new task directory and add task name, as shown in the ```__init__.py``` under pick_place_cylinder_g1_29dof_dex1:
-
-```
-# Copyright (c) 2025, Unitree Robotics Co., Ltd. All Rights Reserved.
-# License: Apache License, Version 2.0  
-
-import gymnasium as gym
-
-from . import pickplace_cylinder_g1_29dof_dex1_joint_env_cfg
-
-
-gym.register(
-    id="Isaac-PickPlace-Cylinder-G129-Dex1-Joint",
-    entry_point="isaaclab.envs:ManagerBasedRLEnv",
-    kwargs={
-        "env_cfg_entry_point": pickplace_cylinder_g1_29dof_dex1_joint_env_cfg.PickPlaceG129DEX1BaseFixEnvCfg,
-    },
-    disable_env_checker=True,
-)
-
-
-```
-- Write the environment configuration file corresponding to the task, such as pickplace_cylinder_g1_29dof_dex1_joint_env_cfg.py
-
-Import common scenes, set robot positions, and add camera configurations
-
-- Modify g1_tasks/```__init__.py```
-
-Add the new task configuration class to the ```__init__.py``` file in the g1_tasks directory as follows:
-
-```
-
-# Copyright (c) 2025, Unitree Robotics Co., Ltd. All Rights Reserved.
-# License: Apache License, Version 2.0  
-"""Unitree G1 robot task module
-contains various task implementations for the G1 robot, such as pick and place, motion control, etc.
-"""
-
-# use relative import
-from . import pick_place_cylinder_g1_29dof_dex3
-from . import pick_place_cylinder_g1_29dof_dex1
-from . import pick_place_redblock_g1_29dof_dex1
-from . import pick_place_redblock_g1_29dof_dex3
-# export all modules
-__all__ = ["pick_place_cylinder_g1_29dof_dex3", "pick_place_cylinder_g1_29dof_dex1", "pick_place_redblock_g1_29dof_dex1", "pick_place_redblock_g1_29dof_dex3"]
-
-```
-### 📋 TODO List
-
-- ⬜ Continue adding new task scenes
-- ⬜ Continue code optimization 
-
-## 🙏 Acknowledgement
-
-This code builds upon following open-source code-bases. Please visit the URLs to see the respective LICENSES:
-
-1. https://github.com/isaac-sim/IsaacLab
-2. https://github.com/isaac-sim/IsaacSim
-3. https://github.com/zeromq/pyzmq
-4. https://github.com/unitreerobotics/unitree_sdk2_python
+**Contact**: [erickun0125@snu.ac.kr]  
+**Project Duration**: 2025  
+**Base Repository**: unitree_sim_isaaclab  
+**Integrated Model**: NVIDIA GR00T-N1.5 VLA  
+**Hardware Platform**: Unitree G1 29DOF
